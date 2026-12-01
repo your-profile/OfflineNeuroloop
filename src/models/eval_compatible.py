@@ -101,20 +101,55 @@ def _assign_windows_to_episodes(T_elapsed: np.ndarray, t0: pd.Timestamp, spans) 
 
 
 def _embargo_train_mask(T: np.ndarray, te: np.ndarray, gap_s: float) -> np.ndarray:
-    """Keep train indices that are outside [te_min - gap, te_max + gap].
+    """Keep train indices at least ``gap_s`` away from *every* holdout window.
 
-    For a time-ordered episode split the holdout block is contiguous, so this
-    matches eval purged-CV embargo semantics (seconds on window timestamps).
+    Uses nearest-holdout distance so interleaved (non-contiguous) selection /
+    feedback blocks only purge local boundaries — not the entire span between
+    the first and last holdout sample.
     """
     tr = ~te
     if not te.any() or not tr.any():
         return tr
-    lo, hi = float(T[te].min()) - gap_s, float(T[te].max()) + gap_s
-    keep = tr & ((T < lo) | (T > hi))
+    te_sorted = np.sort(T[te].astype(float))
+    tr_idx = np.flatnonzero(tr)
+    T_tr = T[tr_idx].astype(float)
+    pos = np.searchsorted(te_sorted, T_tr)
+    dist = np.full(len(T_tr), np.inf)
+    right = pos < len(te_sorted)
+    dist[right] = np.minimum(dist[right], np.abs(T_tr[right] - te_sorted[pos[right]]))
+    left = pos > 0
+    dist[left] = np.minimum(dist[left], np.abs(T_tr[left] - te_sorted[pos[left] - 1]))
+    keep = np.zeros(len(T), dtype=bool)
+    keep[tr_idx[dist >= float(gap_s)]] = True
     return keep
 
 
-def train_subject_eval_decoder(
+def _score_split(F, y, tr, te, granularity: str) -> dict[str, Any]:
+    """Score a held-out mask ``te`` with a model fit on ``tr``."""
+    g = normalize_granularity(granularity)
+    out: dict[str, Any] = {"n": int(te.sum())}
+    if te.sum() < 10 or (g != "continuous" and len(np.unique(y[te])) < 2):
+        out["metric"] = None
+        out["auc"] = None
+        out["note"] = "split too small or single-class"
+        return out
+    primary, extra = fit_score(F[tr], y[tr], F[te], y[te], granularity=g)
+    if g == "continuous":
+        out["metric"] = float(primary) if primary == primary else None
+        out["metric_name"] = "Spearman"
+        out["auc"] = None
+    else:
+        out["auc"] = float(primary) if primary == primary else None
+        out["metric"] = float(extra) if extra == extra else None
+        out["metric_name"] = "macroF1"
+    return out
+
+
+def _as_episode_key(k) -> tuple[str, int]:
+    return (str(k[0]), int(k[1]))
+
+
+def prepare_subject_eval_arrays(
     pid,
     conditions: list[str],
     processed_dir: str,
@@ -123,6 +158,7 @@ def train_subject_eval_decoder(
     decoder_keys: set[tuple],
     agent_keys: set[tuple],
     *,
+    feedback_keys: set[tuple] | None = None,
     granularity: str = "binary",
     window_s: float = 8.0,
     step_s: float = 1.0,
@@ -131,15 +167,11 @@ def train_subject_eval_decoder(
     temporal_shift: float = 0.0,
     channels: list[str] | None = None,
     pairs: list[tuple[str, str]] | None = None,
-    seed: int = 0,
-) -> tuple[RobustWindowDecoder | None, dict]:
-    """Fit one subject decoder on decoder-episode windows; score agent-episode holdout.
+) -> tuple[dict[str, Any] | None, dict]:
+    """Build window features and train/selection/feedback masks for one subject.
 
-    Embargo drops train windows within ``window_s + embargo_s`` seconds of any
-    holdout window (same units as eval purged CV).
-
-    ``temporal_shift`` is the hemodynamic lag (seconds): brain at ``t`` trains
-    against the label from ``t - temporal_shift``.
+    Returns ``(arrays, error_report)``. On success ``arrays`` has keys
+    ``F, y, T, tr, is_sel, is_fb, is_dec, med, mad, gap, granularity``.
     """
     channels = channels or CHANNELS_8
     pairs = pairs or PAIRS_8
@@ -168,7 +200,6 @@ def train_subject_eval_decoder(
     F_all, y_all, T_all = [], [], []
     ep_idx_all = []
     Zu_pool = []
-    t0_by_cond = {}
     skip_reasons: list[str] = []
 
     for cond in conditions:
@@ -196,7 +227,6 @@ def train_subject_eval_decoder(
         s = pd.read_csv(sp)
         s["time"] = pd.to_datetime(s["time"], utc=True)
         t0 = s["time"].iloc[0]
-        t0_by_cond[cond] = t0
         built = build_windows(ts, Z, tl, y, channels=channels, pairs=pairs, **win)
         if built is None:
             skip_reasons.append(
@@ -237,82 +267,345 @@ def train_subject_eval_decoder(
         }
 
     med_ref, mad_ref = _robust_stats(np.vstack(Zu_pool))
-
     F = np.vstack(F_all)
     y = np.concatenate(y_all)
     T = np.concatenate(T_all)
     ep_i = np.concatenate(ep_idx_all)
 
-    # map span index → episode key
     span_keys = [sp[0] for sp in spans]
-    # normalize keys for membership (participantKey str, episode int)
-    def _as_key(k):
-        return (str(k[0]), int(k[1]))
-
-    decoder_keys_n = {_as_key(k) for k in decoder_keys}
-    agent_keys_n = {_as_key(k) for k in agent_keys}
+    decoder_keys_n = {_as_episode_key(k) for k in decoder_keys}
+    agent_keys_n = {_as_episode_key(k) for k in agent_keys}
+    feedback_keys_n = {_as_episode_key(k) for k in (feedback_keys or set())}
 
     is_dec = np.zeros(len(y), dtype=bool)
-    is_te = np.zeros(len(y), dtype=bool)
+    is_sel = np.zeros(len(y), dtype=bool)
+    is_fb = np.zeros(len(y), dtype=bool)
     for i, si in enumerate(ep_i):
         if si < 0:
             continue
-        key = _as_key(span_keys[si])
+        key = _as_episode_key(span_keys[si])
         if key in decoder_keys_n:
             is_dec[i] = True
         if key in agent_keys_n:
-            is_te[i] = True
+            is_sel[i] = True
+        if key in feedback_keys_n:
+            is_fb[i] = True
 
-    # train pool = decoder episodes, minus embargo vs holdout windows
-    tr = is_dec & _embargo_train_mask(T, is_te, gap) if is_te.any() else is_dec
-    te = is_te
+    holdout = is_sel | is_fb
+    tr = is_dec & _embargo_train_mask(T, holdout, gap) if holdout.any() else is_dec
 
     if tr.sum() < 15:
         return None, {"error": f"too few train windows after embargo ({tr.sum()})"}
     if g != "continuous" and len(np.unique(y[tr])) < 2:
         return None, {"error": "train windows lack both classes"}
 
+    return {
+        "F": F,
+        "y": y,
+        "T": T,
+        "tr": tr,
+        "is_sel": is_sel,
+        "is_fb": is_fb,
+        "is_dec": is_dec,
+        "med": med_ref,
+        "mad": mad_ref,
+        "gap": gap,
+        "granularity": g,
+        "channels": list(channels),
+        "pairs": list(pairs),
+        "window_s": float(window_s),
+        "temporal_shift": float(temporal_shift),
+    }, {}
+
+
+def train_subject_eval_decoder(
+    pid,
+    conditions: list[str],
+    processed_dir: str,
+    labeled_dir: str,
+    task_df: pd.DataFrame,
+    decoder_keys: set[tuple],
+    agent_keys: set[tuple],
+    *,
+    feedback_keys: set[tuple] | None = None,
+    granularity: str = "binary",
+    window_s: float = 8.0,
+    step_s: float = 1.0,
+    embargo_s: float = 4.0,
+    rate_hz: float = 5.2,
+    temporal_shift: float = 0.0,
+    channels: list[str] | None = None,
+    pairs: list[tuple[str, str]] | None = None,
+    seed: int = 0,
+) -> tuple[RobustWindowDecoder | None, dict]:
+    """Fit one subject decoder on decoder-episode windows; score holdout split(s).
+
+    Embargo drops train windows within ``window_s + embargo_s`` seconds of any
+    holdout window (same units as eval purged CV).
+
+    ``temporal_shift`` is the hemodynamic lag (seconds): brain at ``t`` trains
+    against the label from ``t - temporal_shift``.
+
+    When ``feedback_keys`` is set (three-way split), ``agent_keys`` is the
+    *selection* split used for the pass/fail threshold, and ``feedback_keys``
+    is scored separately and never used for selection.
+    """
+    arrays, err = prepare_subject_eval_arrays(
+        pid,
+        conditions,
+        processed_dir,
+        labeled_dir,
+        task_df,
+        decoder_keys,
+        agent_keys,
+        feedback_keys=feedback_keys,
+        granularity=granularity,
+        window_s=window_s,
+        step_s=step_s,
+        embargo_s=embargo_s,
+        rate_hz=rate_hz,
+        temporal_shift=temporal_shift,
+        channels=channels,
+        pairs=pairs,
+    )
+    if arrays is None:
+        return None, err
+
+    F, y, tr, is_sel, is_fb = (
+        arrays["F"],
+        arrays["y"],
+        arrays["tr"],
+        arrays["is_sel"],
+        arrays["is_fb"],
+    )
+    g = arrays["granularity"]
+
     model = make_model(g)
     model.fit(F[tr], y[tr])
 
+    # Selection (= agent_keys) is the gate used for pass/fail when feedback_keys
+    # is provided; otherwise it remains the sole holdout (legacy two-way split).
+    sel = _score_split(F, y, tr, is_sel, g)
     report: dict[str, Any] = {
         "n_train": int(tr.sum()),
-        "n_holdout": int(te.sum()),
-        "n_embargo_dropped": int(is_dec.sum() - tr.sum()),
-        "gap_s": gap,
-        "temporal_shift": float(temporal_shift),
-        "window_s": float(window_s),
+        "n_holdout": int(is_sel.sum()),
+        "n_embargo_dropped": int(arrays["is_dec"].sum() - tr.sum()),
+        "gap_s": arrays["gap"],
+        "temporal_shift": arrays["temporal_shift"],
+        "window_s": arrays["window_s"],
+        "holdout_metric": sel.get("metric"),
+        "metric_name": sel.get("metric_name"),
+        "selection_metric": sel.get("metric"),
+        "selection_auc": sel.get("auc"),
+        "n_selection": sel.get("n"),
     }
-
-    holdout_metric = None
-    if te.sum() >= 10 and (g == "continuous" or len(np.unique(y[te])) >= 2):
-        primary, extra = fit_score(F[tr], y[tr], F[te], y[te], granularity=g)
-        if g == "continuous":
-            holdout_metric = primary
-            report["holdout_metric"] = float(primary) if primary == primary else None
-            report["metric_name"] = "Spearman"
-        else:
-            # fit_score returns (AUC, macro-F1) for classification
-            report["holdout_auc"] = float(primary) if primary == primary else None
-            report["holdout_f1"] = float(extra) if extra == extra else None
-            holdout_metric = extra
-            report["holdout_metric"] = report["holdout_f1"]
-            report["metric_name"] = "macroF1"
-    else:
-        report["holdout_metric"] = None
+    if g == "continuous":
         report["holdout_f1"] = None
         report["holdout_auc"] = None
-        report["note"] = "holdout too small or single-class"
+    else:
+        report["holdout_f1"] = sel.get("metric")
+        report["holdout_auc"] = sel.get("auc")
+    if sel.get("note"):
+        report["note"] = sel["note"]
 
+    if feedback_keys is not None:
+        fb = _score_split(F, y, tr, is_fb, g)
+        report["n_feedback"] = fb.get("n")
+        report["feedback_metric"] = fb.get("metric")
+        report["feedback_auc"] = fb.get("auc")
+        if fb.get("note"):
+            report["feedback_note"] = fb["note"]
+
+    holdout_metric = report.get("holdout_metric")
     dec = RobustWindowDecoder(
         model=model,
-        med=med_ref,
-        mad=mad_ref,
-        channels=list(channels),
-        pairs=list(pairs),
+        med=arrays["med"],
+        mad=arrays["mad"],
+        channels=list(arrays["channels"]),
+        pairs=list(arrays["pairs"]),
         granularity=g,
         holdout_metric=holdout_metric,
         n_train=int(tr.sum()),
-        n_holdout=int(te.sum()),
+        n_holdout=int(is_sel.sum()),
     )
     return dec, report
+
+
+def _perm_p(real: float | None, nulls: list[float]) -> float | None:
+    if real is None or not np.isfinite(real) or not nulls:
+        return None
+    arr = np.asarray(nulls, dtype=float)
+    return float((1.0 + np.sum(arr >= float(real))) / (1.0 + len(arr)))
+
+
+def permutation_test_splits(
+    pid,
+    conditions: list[str],
+    processed_dir: str,
+    labeled_dir: str,
+    task_df: pd.DataFrame,
+    decoder_keys: set[tuple],
+    agent_keys: set[tuple],
+    feedback_keys: set[tuple],
+    *,
+    granularity: str = "binary",
+    window_s: float = 8.0,
+    step_s: float = 1.0,
+    embargo_s: float = 4.0,
+    rate_hz: float = 5.2,
+    temporal_shift: float = 0.0,
+    channels: list[str] | None = None,
+    pairs: list[tuple[str, str]] | None = None,
+    n_perm: int = 500,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Real selection/feedback metrics + label-shuffle nulls on both holdouts.
+
+    Features and split masks stay fixed; labels are shuffled, the decoder is
+    refit on train, and both selection and feedback are rescored. One-sided:
+
+        p = (1 + #{null >= real}) / (1 + n_valid_null)
+
+    Selection p-values are for gating; feedback p-values are report-only and
+    must not be used to pick participants.
+    """
+    arrays, err = prepare_subject_eval_arrays(
+        pid,
+        conditions,
+        processed_dir,
+        labeled_dir,
+        task_df,
+        decoder_keys,
+        agent_keys,
+        feedback_keys=feedback_keys,
+        granularity=granularity,
+        window_s=window_s,
+        step_s=step_s,
+        embargo_s=embargo_s,
+        rate_hz=rate_hz,
+        temporal_shift=temporal_shift,
+        channels=channels,
+        pairs=pairs,
+    )
+    if arrays is None:
+        out = dict(err)
+        out["error"] = err.get("error", "prepare failed")
+        return out
+
+    F, y, tr, is_sel, is_fb = (
+        arrays["F"],
+        arrays["y"],
+        arrays["tr"],
+        arrays["is_sel"],
+        arrays["is_fb"],
+    )
+    g = arrays["granularity"]
+
+    sel = _score_split(F, y, tr, is_sel, g)
+    fb = _score_split(F, y, tr, is_fb, g)
+    real_sel = sel.get("metric")
+    real_fb = fb.get("metric")
+
+    rng = np.random.default_rng(seed)
+    null_sel: list[float] = []
+    null_fb: list[float] = []
+    n_skipped = 0
+    for _ in range(int(n_perm)):
+        y_perm = rng.permutation(y)
+        if g != "continuous" and len(np.unique(y_perm[tr])) < 2:
+            n_skipped += 1
+            continue
+        m_sel = None
+        m_fb = None
+        if is_sel.any() and (
+            g == "continuous" or len(np.unique(y_perm[is_sel])) >= 2
+        ):
+            m_sel = _score_split(F, y_perm, tr, is_sel, g).get("metric")
+        if is_fb.any() and (
+            g == "continuous" or len(np.unique(y_perm[is_fb])) >= 2
+        ):
+            m_fb = _score_split(F, y_perm, tr, is_fb, g).get("metric")
+        if m_sel is not None and np.isfinite(m_sel):
+            null_sel.append(float(m_sel))
+        if m_fb is not None and np.isfinite(m_fb):
+            null_fb.append(float(m_fb))
+        if (m_sel is None or not np.isfinite(m_sel)) and (
+            m_fb is None or not np.isfinite(m_fb)
+        ):
+            n_skipped += 1
+
+    p_sel = _perm_p(real_sel, null_sel)
+    p_fb = _perm_p(real_fb, null_fb)
+    sel_arr = np.asarray(null_sel, dtype=float) if null_sel else np.asarray([], dtype=float)
+    fb_arr = np.asarray(null_fb, dtype=float) if null_fb else np.asarray([], dtype=float)
+
+    return {
+        "n_train": int(tr.sum()),
+        "n_selection": int(is_sel.sum()),
+        "n_feedback": int(is_fb.sum()),
+        "n_embargo_dropped": int(arrays["is_dec"].sum() - tr.sum()),
+        "metric_name": sel.get("metric_name") or fb.get("metric_name"),
+        "selection_metric": real_sel,
+        "selection_auc": sel.get("auc"),
+        "feedback_metric": real_fb,
+        "feedback_auc": fb.get("auc"),
+        "n_perm": int(n_perm),
+        "n_perm_skipped": int(n_skipped),
+        "n_perm_valid_selection": int(len(sel_arr)),
+        "n_perm_valid_feedback": int(len(fb_arr)),
+        "selection_null_mean": float(sel_arr.mean()) if len(sel_arr) else None,
+        "selection_null_p95": float(np.percentile(sel_arr, 95)) if len(sel_arr) else None,
+        "feedback_null_mean": float(fb_arr.mean()) if len(fb_arr) else None,
+        "feedback_null_p95": float(np.percentile(fb_arr, 95)) if len(fb_arr) else None,
+        "selection_p_value": p_sel,
+        "feedback_p_value": p_fb,
+        "selection_above_chance_p05": bool(p_sel is not None and p_sel <= 0.05),
+        "feedback_above_chance_p05": bool(p_fb is not None and p_fb <= 0.05),
+        # Back-compat aliases (feedback-focused)
+        "p_value": p_fb,
+        "null_mean": float(fb_arr.mean()) if len(fb_arr) else None,
+        "null_p95": float(np.percentile(fb_arr, 95)) if len(fb_arr) else None,
+        "above_chance_p05": bool(p_fb is not None and p_fb <= 0.05),
+        "gap_s": arrays["gap"],
+        "window_s": arrays["window_s"],
+        "temporal_shift": arrays["temporal_shift"],
+    }
+
+
+def permutation_test_feedback(*args, **kwargs) -> dict[str, Any]:
+    """Alias for ``permutation_test_splits`` (feedback + selection nulls)."""
+    return permutation_test_splits(*args, **kwargs)
+
+
+def benjamini_hochberg(
+    p_values: list[float | None] | np.ndarray,
+    *,
+    alpha: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray]:
+    """BH-FDR adjusted p-values and reject mask (None → not tested).
+
+    Returns ``(p_adj, reject)`` aligned to the input. Missing p-values get
+    ``p_adj=nan`` and ``reject=False``.
+    """
+    p = np.asarray(
+        [np.nan if (v is None or not np.isfinite(v)) else float(v) for v in p_values],
+        dtype=float,
+    )
+    n = len(p)
+    p_adj = np.full(n, np.nan)
+    reject = np.zeros(n, dtype=bool)
+    valid = np.isfinite(p)
+    m = int(valid.sum())
+    if m == 0:
+        return p_adj, reject
+    order = np.argsort(p[valid])
+    ranked = p[valid][order]
+    adj_ranked = np.minimum(1.0, ranked * m / np.arange(1, m + 1))
+    # enforce monotonicity from the largest p upward
+    for i in range(m - 2, -1, -1):
+        adj_ranked[i] = min(adj_ranked[i], adj_ranked[i + 1])
+    adj_full = np.empty(m)
+    adj_full[order] = adj_ranked
+    p_adj[valid] = adj_full
+    reject[valid] = adj_full <= float(alpha)
+    return p_adj, reject

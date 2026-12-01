@@ -147,6 +147,21 @@ def _split_pooled(episode_ids: pd.DataFrame, fraction: float, seed: int):
     return decoder_eps, agent_eps
 
 
+def _order_episodes(grp: pd.DataFrame, task_df: pd.DataFrame | None, seed: int) -> pd.DataFrame:
+    g = grp.copy()
+    if task_df is not None and len(g) >= 2:
+        starts = []
+        for _, row in g.iterrows():
+            m = (
+                (task_df["participantKey"].astype(str) == str(row["participantKey"]))
+                & (pd.to_numeric(task_df["episode"], errors="coerce") == int(row["episode"]))
+            )
+            t = pd.to_datetime(task_df.loc[m, "time"], utc=True)
+            starts.append(t.min() if len(t) else pd.NaT)
+        return g.assign(_start=starts).sort_values("_start").drop(columns="_start")
+    return g.sample(frac=1.0, random_state=seed) if len(g) else g
+
+
 def _split_per_subject(episode_ids: pd.DataFrame, fraction: float, seed: int, task_df: pd.DataFrame | None = None):
     """Within each participant, hold out later episodes for RL (time-ordered).
 
@@ -156,19 +171,7 @@ def _split_per_subject(episode_ids: pd.DataFrame, fraction: float, seed: int, ta
     """
     decoder_parts, agent_parts = [], []
     for pid, grp in episode_ids.groupby("pid", sort=True):
-        g = grp.copy()
-        if task_df is not None and len(g) >= 2:
-            starts = []
-            for _, row in g.iterrows():
-                m = (
-                    (task_df["participantKey"].astype(str) == str(row["participantKey"]))
-                    & (pd.to_numeric(task_df["episode"], errors="coerce") == int(row["episode"]))
-                )
-                t = pd.to_datetime(task_df.loc[m, "time"], utc=True)
-                starts.append(t.min() if len(t) else pd.NaT)
-            g = g.assign(_start=starts).sort_values("_start").drop(columns="_start")
-        else:
-            g = g.sample(frac=1.0, random_state=seed) if len(g) else g
+        g = _order_episodes(grp, task_df, seed)
 
         if len(g) < 2:
             if fraction >= 1.0:
@@ -183,6 +186,64 @@ def _split_per_subject(episode_ids: pd.DataFrame, fraction: float, seed: int, ta
     decoder_eps = pd.concat(decoder_parts, ignore_index=True) if decoder_parts else episode_ids.iloc[0:0]
     agent_eps = pd.concat(agent_parts, ignore_index=True) if agent_parts else episode_ids.iloc[0:0]
     return decoder_eps, agent_eps
+
+
+def _split_triple(
+    episode_ids: pd.DataFrame,
+    train_frac: float,
+    gate_frac: float,
+    seed: int,
+    task_df: pd.DataFrame | None = None,
+):
+    """Time-ordered per-subject train / gate(selection) / feedback split."""
+    tr_parts, gate_parts, fb_parts = [], [], []
+    empty = episode_ids.iloc[0:0]
+    for pid, grp in episode_ids.groupby("pid", sort=True):
+        g = _order_episodes(grp, task_df, seed)
+        n = len(g)
+        if n == 0:
+            continue
+        if n == 1:
+            tr_parts.append(g)
+            continue
+        if n == 2:
+            tr_parts.append(g.iloc[:1])
+            fb_parts.append(g.iloc[1:])
+            continue
+        n_tr = max(1, int(round(n * train_frac)))
+        n_gate = max(1, int(round(n * gate_frac)))
+        if n_tr + n_gate >= n:
+            overflow = n_tr + n_gate - (n - 1)
+            take = min(overflow, n_gate - 1) if n_gate > 1 else 0
+            n_gate -= take
+            overflow -= take
+            if overflow > 0 and n_tr > 1:
+                n_tr = max(1, n_tr - overflow)
+        n_tr = min(n_tr, n - 2)
+        n_gate = min(n_gate, n - n_tr - 1)
+        tr_parts.append(g.iloc[:n_tr])
+        gate_parts.append(g.iloc[n_tr : n_tr + n_gate])
+        fb_parts.append(g.iloc[n_tr + n_gate :])
+    return (
+        pd.concat(tr_parts, ignore_index=True) if tr_parts else empty,
+        pd.concat(gate_parts, ignore_index=True) if gate_parts else empty,
+        pd.concat(fb_parts, ignore_index=True) if fb_parts else empty,
+    )
+
+
+def _load_soft_gate_table(path: str | Path, task: str | None = None) -> pd.DataFrame:
+    p = Path(path)
+    if not p.is_file():
+        cand = _REPO_ROOT / p
+        if cand.is_file():
+            p = cand
+    df = pd.read_csv(p)
+    if task and "task" in df.columns:
+        df = df[df["task"].astype(str).str.lower() == str(task).lower()].copy()
+    if "pid" not in df.columns:
+        raise ValueError(f"soft_weight CSV missing pid column: {path}")
+    df["pid"] = df["pid"].map(normalize_pid)
+    return df.reset_index(drop=True)
 
 
 def _keys(eps: pd.DataFrame) -> set[tuple]:
@@ -351,9 +412,51 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
         )
     )
     min_holdout_f1 = float(cfg.get("experiment", {}).get("min_holdout_f1", 0.55))
+    soft_gate_cfg = dict(cfg.get("experiment", {}).get("soft_gate") or {})
+    soft_gate_on = bool(soft_gate_cfg.get("enabled", False))
+    soft_weight_path = soft_gate_cfg.get("weight_path")
+    min_soft_weight = float(soft_gate_cfg.get("min_soft_weight", 0.0))
+    soft_gate_df = None
+    soft_weights: dict[str, float] = {}
+    chosen_lags: dict[str, float] = {}
+    if soft_weight_path:
+        soft_gate_df = _load_soft_gate_table(
+            soft_weight_path, task=str(cfg["experiment"].get("task", ""))
+        )
+        if "soft_weight" in soft_gate_df.columns:
+            soft_weights = {
+                str(r.pid): float(r.soft_weight)
+                for _, r in soft_gate_df.iterrows()
+                if pd.notna(r.soft_weight)
+            }
+        if "chosen_lag" in soft_gate_df.columns:
+            chosen_lags = {
+                str(r.pid): float(r.chosen_lag)
+                for _, r in soft_gate_df.iterrows()
+                if pd.notna(r.chosen_lag)
+            }
+        print(
+            f"Soft gate weights loaded from {soft_weight_path} "
+            f"(n={len(soft_weights)}, min_soft_weight={min_soft_weight})"
+        )
 
     episode_ids = _episode_table(task_df)
-    if decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
+    gate_eps = episode_ids.iloc[0:0]
+    feedback_keys: set[tuple] | None = None
+    if soft_gate_on and decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
+        train_frac = float(soft_gate_cfg.get("train_frac", 0.45))
+        gate_frac = float(soft_gate_cfg.get("gate_frac", 0.20))
+        decoder_eps, gate_eps, agent_eps = _split_triple(
+            episode_ids, train_frac, gate_frac, trial_seed, task_df=task_df
+        )
+        decoder_fraction = train_frac
+        feedback_keys = _keys(agent_eps)
+        print(
+            f"Soft-gate triple split train/gate/feedback="
+            f"{train_frac:.0%}/{gate_frac:.0%}/{1.0 - train_frac - gate_frac:.0%} | "
+            f"{len(decoder_eps)} train / {len(gate_eps)} gate / {len(agent_eps)} RL feedback eps"
+        )
+    elif decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
         decoder_eps, agent_eps = _split_per_subject(
             episode_ids, decoder_fraction, trial_seed, task_df=task_df
         )
@@ -361,11 +464,16 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
         decoder_eps, agent_eps = _split_pooled(episode_ids, decoder_fraction, trial_seed)
 
     decoder_keys = _keys(decoder_eps)
-    agent_keys = _keys(agent_eps)
+    agent_keys = _keys(agent_eps) if feedback_keys is None else _keys(gate_eps)
+    # Legacy two-way: agent_keys are RL holdout. Soft-gate: agent_keys=gate for screening,
+    # feedback_keys=RL episodes.
+    rl_keys = feedback_keys if feedback_keys is not None else agent_keys
     print(
         f"Decoder mode={decoder_mode} type={decoder_type} | "
-        f"{len(decoder_eps)} decoder episodes / {len(agent_eps)} RL holdout episodes "
+        f"{len(decoder_eps)} decoder episodes / {len(agent_eps) if feedback_keys is None else len(gate_eps)} "
+        f"{'gate' if feedback_keys is not None else 'RL holdout'} episodes "
         f"({decoder_fraction:.0%} decoder)"
+        + (f" | RL feedback eps={len(agent_eps)}" if feedback_keys is not None else "")
     )
 
     mlp_cfg = dict(cfg.get("mlp", {}))
@@ -384,15 +492,109 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
     processed_dir = filtered_data_source_folder
     labeled_dir = labeled_data_source_folder
     use_eval_decoder = decoder_type in ("lda", "shrinkage_lda", "ridge_lda", "ridge")
+    use_lstm_decoder = decoder_type in ("lstm", "raw_lstm", "small_lstm")
 
     if decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
         models, reports = {}, {}
         screen_rows: list[dict] = []
         for pid, grp in decoder_eps.groupby("pid", sort=True):
-            agent_grp = agent_eps[agent_eps["pid"] == pid]
+            gate_grp = gate_eps[gate_eps["pid"] == pid] if soft_gate_on else agent_eps[agent_eps["pid"] == pid]
+            fb_grp = agent_eps[agent_eps["pid"] == pid] if soft_gate_on else agent_eps.iloc[0:0]
+            agent_grp = gate_grp if soft_gate_on else agent_eps[agent_eps["pid"] == pid]
             n_dec_eps = int(len(grp))
-            n_rl_eps = int(len(agent_grp))
-            if use_eval_decoder:
+            n_rl_eps = int(len(fb_grp) if soft_gate_on else len(agent_grp))
+            pid_key = normalize_pid(pid)
+            pid_shift = float(
+                chosen_lags.get(pid_key, cfg["neural"].get("temporal_shift", 0.0))
+            )
+            pid_soft_w = soft_weights.get(pid_key)
+            if soft_weights and pid_soft_w is not None and pid_soft_w < min_soft_weight:
+                print(
+                    f"  skip pid={pid}: soft_weight={pid_soft_w:.3f} < min_soft_weight={min_soft_weight}"
+                )
+                screen_rows.append(
+                    dict(
+                        pid=str(pid),
+                        used=False,
+                        reason=f"soft_weight {pid_soft_w} < {min_soft_weight}",
+                        decoder_fraction=decoder_fraction,
+                        n_decoder_episodes=n_dec_eps,
+                        n_rl_episodes=n_rl_eps,
+                        soft_weight=pid_soft_w,
+                        holdout_f1=None,
+                        holdout_auc=None,
+                    )
+                )
+                continue
+            if use_lstm_decoder:
+                from src.models.lstm_decoder import train_subject_lstm_decoder
+
+                clf_i, report_i = train_subject_lstm_decoder(
+                    pid,
+                    condition_list,
+                    processed_dir,
+                    labeled_dir,
+                    task_df,
+                    decoder_keys=_keys(grp),
+                    agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+                    feedback_keys=_keys(fb_grp) if soft_gate_on and len(fb_grp) else None,
+                    granularity=granularity,
+                    window_s=float(cfg["neural"]["window_size_s"]),
+                    step_s=float(cfg["neural"].get("step_size_s", 0.5)),
+                    embargo_s=float(mlp_cfg.get("embargo_s", pid_shift)),
+                    rate_hz=float(cfg["neural"]["fnirs_rate_hz"]),
+                    temporal_shift=pid_shift,
+                    channels=list(decoder_channels),
+                    hidden=int(mlp_cfg.get("lstm_hidden", 32)),
+                    seed=trial_seed,
+                )
+                if clf_i is None:
+                    err = report_i.get("error", report_i) if isinstance(report_i, dict) else report_i
+                    print(f"  skip pid={pid}: {err}")
+                    screen_rows.append(
+                        dict(
+                            pid=str(pid),
+                            used=False,
+                            reason=str(err),
+                            decoder_fraction=decoder_fraction,
+                            n_decoder_episodes=n_dec_eps,
+                            n_rl_episodes=n_rl_eps,
+                            soft_weight=pid_soft_w,
+                            holdout_f1=None,
+                            holdout_auc=None,
+                        )
+                    )
+                    continue
+                f1 = _holdout_f1(report_i)
+                auc = report_i.get("holdout_auc")
+                print(
+                    f"  fitted pid={pid} LSTM | train={report_i['n_train']} "
+                    f"gate/holdout={report_i['n_holdout']} shift={pid_shift}s "
+                    f"| gate F1={f1} AUC={auc} soft_w={pid_soft_w}"
+                )
+                if f1 is None or f1 < min_holdout_f1:
+                    print(
+                        f"  skip pid={pid}: holdout F1={f1} < min_holdout_f1={min_holdout_f1}"
+                    )
+                    screen_rows.append(
+                        dict(
+                            pid=str(pid),
+                            used=False,
+                            reason=f"holdout_f1 {f1} < {min_holdout_f1}",
+                            decoder_fraction=decoder_fraction,
+                            n_decoder_episodes=n_dec_eps,
+                            n_rl_episodes=n_rl_eps,
+                            soft_weight=pid_soft_w,
+                            n_train=report_i.get("n_train"),
+                            n_holdout=report_i.get("n_holdout"),
+                            holdout_f1=f1,
+                            holdout_auc=auc,
+                            window_s=report_i.get("window_s"),
+                            temporal_shift=pid_shift,
+                        )
+                    )
+                    continue
+            elif use_eval_decoder:
                 from src.models.eval_compatible import train_subject_eval_decoder
 
                 clf_i, report_i = train_subject_eval_decoder(
@@ -403,12 +605,13 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                     task_df,
                     decoder_keys=_keys(grp),
                     agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+                    feedback_keys=_keys(fb_grp) if soft_gate_on and len(fb_grp) else None,
                     granularity=granularity,
                     window_s=float(cfg["neural"]["window_size_s"]),
                     step_s=float(cfg["neural"].get("step_size_s", 1.0)),
                     embargo_s=float(mlp_cfg.get("embargo_s", 4.0)),
                     rate_hz=float(cfg["neural"]["fnirs_rate_hz"]),
-                    temporal_shift=float(cfg["neural"].get("temporal_shift", 0.0)),
+                    temporal_shift=pid_shift,
                     channels=list(decoder_channels),
                     pairs=list(decoder_pairs),
                     seed=trial_seed,
@@ -428,6 +631,7 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                             decoder_fraction=decoder_fraction,
                             n_decoder_episodes=n_dec_eps,
                             n_rl_episodes=n_rl_eps,
+                            soft_weight=pid_soft_w,
                             holdout_f1=None,
                             holdout_auc=None,
                         )
@@ -454,6 +658,7 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                             decoder_fraction=decoder_fraction,
                             n_decoder_episodes=n_dec_eps,
                             n_rl_episodes=n_rl_eps,
+                            soft_weight=pid_soft_w,
                             n_train=report_i.get("n_train"),
                             n_holdout=report_i.get("n_holdout"),
                             holdout_f1=f1,
@@ -501,12 +706,14 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                     decoder_fraction=decoder_fraction,
                     n_decoder_episodes=n_dec_eps,
                     n_rl_episodes=n_rl_eps,
+                    soft_weight=pid_soft_w,
                     n_train=report_i.get("n_train") if isinstance(report_i, dict) else None,
                     n_holdout=report_i.get("n_holdout") if isinstance(report_i, dict) else None,
                     holdout_f1=_holdout_f1(report_i),
                     holdout_auc=report_i.get("holdout_auc") if isinstance(report_i, dict) else None,
+                    feedback_f1=report_i.get("feedback_metric") if isinstance(report_i, dict) else None,
                     window_s=report_i.get("window_s") if isinstance(report_i, dict) else cfg["neural"].get("window_size_s"),
-                    temporal_shift=report_i.get("temporal_shift") if isinstance(report_i, dict) else cfg["neural"].get("temporal_shift"),
+                    temporal_shift=report_i.get("temporal_shift") if isinstance(report_i, dict) else pid_shift,
                     step_s=cfg["neural"].get("step_size_s", 1.0),
                     embargo_s=mlp_cfg.get("embargo_s"),
                 )
@@ -547,10 +754,21 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
             )
 
         bank_mode = "ensemble" if decoder_mode == "ensemble" else "single_subject"
+        bank_weights = {
+            normalize_pid(pid): soft_weights[normalize_pid(pid)]
+            for pid in models
+            if normalize_pid(pid) in soft_weights
+        }
         classifier = SubjectDecoderBank(
-            models, mode=bank_mode, granularity=granularity, reports=reports
+            models,
+            mode=bank_mode,
+            granularity=granularity,
+            reports=reports,
+            soft_weights=bank_weights or None,
         )
         print(f"Decoder bank: {classifier}")
+        if bank_weights:
+            print(f"Soft weights in bank: { {k: round(v, 3) for k, v in sorted(bank_weights.items())} }")
         for pid, rep in reports.items():
             print(f"--- pid {pid} ---\n{rep}")
         decoder_fit_reports = {str(k): v for k, v in reports.items()}
@@ -604,6 +822,7 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
         model_hyperparameters["decoder_screen_path"] = str(screen_path)
 
     # RL uses only held-out episodes (never used to fit the decoder).
+    # Soft-gate: feedback split; legacy two-way: agent holdout.
     task_df = task_df.copy()
     task_df["participantKey"] = task_df["participantKey"].astype(str)
     task_df["episode"] = pd.to_numeric(task_df["episode"], errors="coerce").astype("Int64")
@@ -612,11 +831,11 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
         ok_pids = set(classifier.models)
         task_df = task_df[
             task_df["participantKey"].map(normalize_pid).isin(ok_pids)
-            & task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(agent_keys)
+            & task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(rl_keys)
         ].reset_index(drop=True)
     else:
         task_df = task_df[
-            task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(agent_keys)
+            task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(rl_keys)
         ].reset_index(drop=True)
 
     print(f"RL task rows after holdout filter: {len(task_df)}")

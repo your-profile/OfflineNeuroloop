@@ -11,7 +11,7 @@ experiment:
   verbose: False
   mlp_episode_fraction: 0.55  # time-ordered; early episodes train the LDA
   decoder_episode_fraction: 0.55
-  min_holdout_f1: 0.55        # drop subjects below this holdout macro-F1
+  min_holdout_f1: 0.0        # drop subjects below this holdout macro-F1
 
 neural:
   smoothing_window_size: 1

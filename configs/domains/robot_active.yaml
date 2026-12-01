@@ -1,34 +1,43 @@
 experiment: 
   domain: "Robot"                        
-  task: "Passive"                         # Passive | Active | Pooled    
+  task: "Active"                          # Passive | Active | Pooled    
   model_granularity: "binary"             # binary | ternary | continuous
-  participant_list: [2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]  # 0.65 holdout F1 >= 0.55
-  decoder_mode: ensemble            # pooled | single_subject | ensemble
+  # High soft-gate weight subjects from LSTM 45/20/25 screen (w>=0.85)
+  participant_list: [8, 9, 24]
+  decoder_mode: single_subject            # single_subject | ensemble | pooled
   random_state: 42
   pretrained_success_rate: 0.0
   finetune_threshold: 0.0
   verbose: False
   eval_update: 10000
-  mlp_episode_fraction: 0.65  # time-ordered; early episodes train the LDA
-  decoder_episode_fraction: 0.65
-  min_holdout_f1: 0.1        # drop subjects below this holdout macro-F1
+  mlp_episode_fraction: 0.45
+  decoder_episode_fraction: 0.45
+  min_holdout_f1: 0.0
+  soft_gate:
+    enabled: true
+    train_frac: 0.45
+    gate_frac: 0.20
+    feedback_frac: 0.25
+    min_soft_weight: 0.85
+    weight_path: results/eval/soft_gate_weights_45_20_25_LSTM_Robot_20261201_113113.csv
 
 neural:
   smoothing_window_size: 1
-  temporal_shift: 2.0              # binary: 5.0 | continuous: 2.0 | ternary: 5.0
-  window_size_s: 4.0              # binary: 6.0 | continuous: 4.0 | ternary: 6.0
-  step_size_s: 0.5                # binary: 1.0 | continuous: 0.5 | ternary: 1.0  
+  temporal_shift: 5.0                     # fallback; per-pid chosen_lag from soft_gate CSV
+  window_size_s: 5.0
+  step_size_s: 0.5
   beta: 1.0
   fnirs_rate_hz: 5.2
-  drop_suspect_channels: false   # true = intensity-only (drop DSphi), same as eval
+  drop_suspect_channels: false
 
 mlp:
-  type: lda                       # lda (eval default) | mlp
+  type: lstm
   model_noise: 0.0
-  ridge_alpha: 10.0               # continuous Ridge
-  n_folds: 8                      # purged-CV folds (report)
-  window_s: 4.0                   # binary: 6.0 | continuous: 4.0 | ternary: 6.0
-  embargo_s: 2.0                  # binary: 2.0 | continuous: 2.0 | ternary: 2.0
+  ridge_alpha: 10.0
+  n_folds: 8
+  window_s: 5.0
+  embargo_s: 5.0
+  lstm_hidden: 32
   binary_hidden_layer_sizes: [75, 50, 5]
   ternary_hidden_layer_sizes: [75, 50, 5]
   regressor_hidden_layer_sizes: [150, 75, 5]

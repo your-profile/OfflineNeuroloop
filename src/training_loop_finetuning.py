@@ -241,12 +241,15 @@ def train(env:gymnasium.Env,
                         f"Neuro aug flags={flags} ep={episode} pid={participant} "
                         f"signal={new_neural_signal} reward={reward}"
                     )
+                eff_beta = float(beta)
+                if hasattr(clf, "soft_weight_for"):
+                    eff_beta *= float(clf.soft_weight_for(participant))
                 reward, priority, q_augmentation = utils_rl.neuro_augment_transition(
                     reward,
                     neural_signal=new_neural_signal,
                     clf_probs=clf_probs,
                     means=means,
-                    beta=beta,
+                    beta=eff_beta,
                     flags=flags,
                     agent=agent,
                     algorithm="DQN",
@@ -660,12 +663,15 @@ def train_robot(env:gymnasium.Env,
                         f"Neuro aug flags={flags} ep={episode} pid={participant} "
                         f"signal={new_neural_signal} reward={reward}"
                     )
+                eff_beta = float(beta)
+                if hasattr(clf, "soft_weight_for"):
+                    eff_beta *= float(clf.soft_weight_for(participant))
                 reward, priority, q_augmentation = utils_rl.neuro_augment_transition(
                     float(reward),
                     neural_signal=new_neural_signal,
                     clf_probs=clf_probs,
                     means=means,
-                    beta=beta,
+                    beta=eff_beta,
                     flags=flags,
                     agent=agent,
                     algorithm="DDPG",
