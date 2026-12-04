@@ -63,6 +63,8 @@ def train(env:gymnasium.Env,
     # calculate window size + initialize buffer
     sample_period_s = 1.0 / fnirs_rate_hz
     buffer = fNIRSBuffer(window_duration_s=window_duration_s, sample_period_s=sample_period_s)
+    use_online_state_dec = (0 not in flags) and utils_rl.is_state_decoder_source(decoder_source)
+    step_dt_s = utils_rl.estimate_task_step_dt_s(task_df, default_dt_s=sample_period_s)
     grouped = task_df.groupby(['participantKey', 'episode'])
     
     # Calculate total number of participant episodes
@@ -148,6 +150,7 @@ def train(env:gymnasium.Env,
                     timestamp=rl_timestamp,
                     participant=participant,
                     window_duration_s=window_duration_s,
+                    fnirs_rate_hz=fnirs_rate_hz,
                     fnirs_channels=fnirs_channel_names,
                     granularity=granularity,
                     buffer=buffer,
@@ -246,6 +249,9 @@ def train(env:gymnasium.Env,
 
             # reset total reward and state action value
             total_reward = 0
+            if use_online_state_dec:
+                buffer.clear()
+                ep_states, ep_times = [], []
 
             for online_step in range(steps):
                 # choose action
@@ -261,9 +267,47 @@ def train(env:gymnasium.Env,
                     if online_step == steps-1:
                         reward -= 100
 
-                priority = utils_rl.td_priority(agent, "DQN", reward, action, state, next_state, done=done, buffer_type=buffer_type)
+                q_augmentation = 0.0
+                if use_online_state_dec:
+                    neural_signal, clf_probs = utils_rl.classify_online_state_step(
+                        clf,
+                        state=state,
+                        ep_state_history=ep_states,
+                        ep_time_history=ep_times,
+                        step_time_s=online_step * step_dt_s,
+                        decoder_source=decoder_source,
+                        window_duration_s=window_duration_s,
+                        fnirs_rate_hz=fnirs_rate_hz,
+                        buffer=buffer,
+                    )
+                    if gr == 2:
+                        clf_probs = "regression"
+                    new_neural_signal = buffer.get_neural_credit(
+                        granularity=granularity, X=max(1, int(smoothing_window_size))
+                    )
+                    if noise > 0.0:
+                        new_neural_signal = ml.noisy_output(
+                            clf, new_neural_signal, granularity, flip_rate=noise
+                        )
+                    reward, priority, q_augmentation = utils_rl.neuro_augment_transition(
+                        reward,
+                        neural_signal=new_neural_signal,
+                        clf_probs=clf_probs,
+                        means=means,
+                        beta=beta,
+                        flags=flags,
+                        agent=agent,
+                        algorithm="DQN",
+                        action=action,
+                        state=state,
+                        next_state=next_state,
+                        done=done,
+                        buffer_type=buffer_type,
+                    )
+                else:
+                    priority = utils_rl.td_priority(agent, "DQN", reward, action, state, next_state, done=done, buffer_type=buffer_type)
 
-                agent.remember(state=state, action=action, reward=reward, next_state=next_state, done=done, priority=priority, q_augmentation=0.0)
+                agent.remember(state=state, action=action, reward=reward, next_state=next_state, done=done, priority=priority, q_augmentation=q_augmentation)
                 
                 state = next_state
                 total_reward += reward
@@ -319,6 +363,9 @@ def train(env:gymnasium.Env,
 
         # reset total reward and state action value
         total_reward = 0
+        if use_online_state_dec:
+            buffer.clear()
+            ep_states, ep_times = [], []
 
         for online_step in range(steps):
             # choose action
@@ -334,9 +381,47 @@ def train(env:gymnasium.Env,
                 if  online_step == steps-1:
                     reward -= 100
 
-            priority = utils_rl.td_priority(agent, "DQN", reward, action, state, next_state, done=done, buffer_type=buffer_type)
+            q_augmentation = 0.0
+            if use_online_state_dec:
+                neural_signal, clf_probs = utils_rl.classify_online_state_step(
+                    clf,
+                    state=state,
+                    ep_state_history=ep_states,
+                    ep_time_history=ep_times,
+                    step_time_s=online_step * step_dt_s,
+                    decoder_source=decoder_source,
+                    window_duration_s=window_duration_s,
+                    fnirs_rate_hz=fnirs_rate_hz,
+                    buffer=buffer,
+                )
+                if gr == 2:
+                    clf_probs = "regression"
+                new_neural_signal = buffer.get_neural_credit(
+                    granularity=granularity, X=max(1, int(smoothing_window_size))
+                )
+                if noise > 0.0:
+                    new_neural_signal = ml.noisy_output(
+                        clf, new_neural_signal, granularity, flip_rate=noise
+                    )
+                reward, priority, q_augmentation = utils_rl.neuro_augment_transition(
+                    reward,
+                    neural_signal=new_neural_signal,
+                    clf_probs=clf_probs,
+                    means=means,
+                    beta=beta,
+                    flags=flags,
+                    agent=agent,
+                    algorithm="DQN",
+                    action=action,
+                    state=state,
+                    next_state=next_state,
+                    done=done,
+                    buffer_type=buffer_type,
+                )
+            else:
+                priority = utils_rl.td_priority(agent, "DQN", reward, action, state, next_state, done=done, buffer_type=buffer_type)
 
-            agent.remember(state=state, action=action, reward=reward, next_state=next_state, done=done, priority=priority, q_augmentation=0.0)
+            agent.remember(state=state, action=action, reward=reward, next_state=next_state, done=done, priority=priority, q_augmentation=q_augmentation)
             
             state = next_state
             total_reward += reward
@@ -465,6 +550,8 @@ def train_robot(env:gymnasium.Env,
     # calculate window size + initialize buffer
     sample_period_s = 1.0 / fnirs_rate_hz
     buffer = fNIRSBuffer(window_duration_s=window_duration_s, sample_period_s=sample_period_s)
+    use_online_state_dec = (0 not in flags) and utils_rl.is_state_decoder_source(decoder_source)
+    step_dt_s = utils_rl.estimate_task_step_dt_s(robot_df, default_dt_s=0.106)
     grouped = robot_df.groupby(["participantKey", "episode"])
 
     # Calculate total number of participant episodes
@@ -560,6 +647,7 @@ def train_robot(env:gymnasium.Env,
                     timestamp=rl_timestamp,
                     participant=participant,
                     window_duration_s=window_duration_s,
+                    fnirs_rate_hz=fnirs_rate_hz,
                     fnirs_channels=fnirs_channel_names,
                     granularity=granularity,
                     buffer=buffer,
@@ -724,6 +812,26 @@ def train_robot(env:gymnasium.Env,
                     "FetchPolicy" + str(int(eval_success * 100)) + ".pth",
                 )
 
+            if use_online_state_dec:
+                total_reward = utils_rl.augment_online_robot_episode(
+                    online_ep,
+                    clf=clf,
+                    ml=ml,
+                    agent=agent,
+                    flags=flags,
+                    means=means,
+                    beta=beta,
+                    granularity=granularity,
+                    buffer=buffer,
+                    smoothing_window_size=smoothing_window_size,
+                    noise=noise,
+                    buffer_type=buffer_type,
+                    decoder_source=decoder_source,
+                    window_duration_s=window_duration_s,
+                    fnirs_rate_hz=fnirs_rate_hz,
+                    step_dt_s=step_dt_s,
+                )
+
             minibatch.append(dc(online_ep))
 
             if len(minibatch) == 20:
@@ -810,6 +918,26 @@ def train_robot(env:gymnasium.Env,
                     "critic_optim": agent.critic_optim.state_dict(),
                 },
                 "FetchPolicy" + str(int(eval_success * 100)) + ".pth",
+            )
+
+        if use_online_state_dec:
+            total_reward = utils_rl.augment_online_robot_episode(
+                online_ep,
+                clf=clf,
+                ml=ml,
+                agent=agent,
+                flags=flags,
+                means=means,
+                beta=beta,
+                granularity=granularity,
+                buffer=buffer,
+                smoothing_window_size=smoothing_window_size,
+                noise=noise,
+                buffer_type=buffer_type,
+                decoder_source=decoder_source,
+                window_duration_s=window_duration_s,
+                fnirs_rate_hz=fnirs_rate_hz,
+                step_dt_s=step_dt_s,
             )
 
         minibatch.append(dc(online_ep))

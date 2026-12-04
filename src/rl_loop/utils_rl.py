@@ -418,6 +418,195 @@ def classify_fnirs_at_time(
     return neural_signal, clf_probs, y_true, bool(valid)
 
 
+VALID_STATE_DECODER_SOURCES = {
+    "state_window",
+    "state_window_summary",
+    "state_window_flatten",
+    "state_window_mlp",
+    "state_window_summary_mlp",
+    "state_window_flatten_mlp",
+    "state_window_single_frame",
+    "state_window_single_frame_mlp",
+}
+
+
+def is_state_decoder_source(decoder_source: str | None) -> bool:
+    """Return True when ``decoder_source`` selects a ``StateToWindowDecoder`` variant."""
+    if decoder_source is None:
+        return False
+    src = str(decoder_source).lower().strip()
+    return src in VALID_STATE_DECODER_SOURCES
+
+
+def parse_state_decoder_config(decoder_source: str | None, cfg: dict | None = None) -> dict:
+    """Parse ``experiment.decoder_source`` and Stage-1 options from ``cfg``.
+
+    Supported ``experiment.decoder_source`` values:
+      - ``fnirs`` (default): real fNIRS window decoder (holdout episodes only)
+      - ``state_window``: multi-step ``StateToWindowDecoder`` (uses
+        ``experiment.state_window_mode`` / ``mlp.window_mode``, default ``summary``)
+      - ``state_window_summary`` / ``state_window_flatten``: multi-step Ridge
+      - ``state_window_mlp`` / ``state_window_summary_mlp`` / ``state_window_flatten_mlp``: multi-step MLP
+      - ``state_window_single_frame`` / ``state_window_single_frame_mlp``: single-frame Ridge / MLP
+    """
+    src = str(decoder_source or "fnirs").lower().strip()
+    if src == "fnirs":
+        return {
+            "is_state": False,
+            "single_frame": False,
+            "window_mode": "summary",
+            "regressor_type": "ridge",
+            "hidden_layer_sizes": (128, 64),
+        }
+    if src not in VALID_STATE_DECODER_SOURCES:
+        raise ValueError(
+            f"Unknown experiment.decoder_source={decoder_source!r}. "
+            f"Valid options: 'fnirs' or one of {sorted(VALID_STATE_DECODER_SOURCES)}."
+        )
+
+    exp_cfg = (cfg or {}).get("experiment", {})
+    mlp_cfg = (cfg or {}).get("mlp", {})
+
+    single_frame = "single_frame" in src
+    if "summary" in src:
+        window_mode = "summary"
+    elif "flatten" in src:
+        window_mode = "flatten"
+    else:
+        window_mode = str(
+            exp_cfg.get("state_window_mode")
+            or mlp_cfg.get("window_mode")
+            or "summary"
+        ).lower().strip()
+
+    if src.endswith("_mlp") or "_mlp_" in src:
+        regressor_type = "mlp"
+    else:
+        regressor_type = str(
+            exp_cfg.get("state_regressor_type")
+            or mlp_cfg.get("state_regressor_type")
+            or "ridge"
+        ).lower().strip()
+
+    raw_hidden = mlp_cfg.get("state_hidden_layer_sizes", (128, 64))
+    hidden_layer_sizes = tuple(int(h) for h in raw_hidden)
+    return {
+        "is_state": True,
+        "single_frame": single_frame,
+        "window_mode": window_mode,
+        "regressor_type": regressor_type,
+        "hidden_layer_sizes": hidden_layer_sizes,
+    }
+
+
+def _is_multi_step_state_clf(clf, decoder_source: str | None = None) -> bool:
+    flag = getattr(clf, "is_multi_step_state_decoder", None)
+    if flag is not None:
+        return bool(flag)
+    ws = getattr(clf, "window_steps", 0)
+    if ws and int(ws) > 1:
+        return True
+    if decoder_source is not None and is_state_decoder_source(decoder_source):
+        return "single_frame" not in str(decoder_source).lower()
+    return False
+
+
+def estimate_task_step_dt_s(task_df, default_dt_s: float = 0.106) -> float:
+    """Estimate median positive intra-episode step period (seconds) from ``task_df``."""
+    try:
+        import pandas as pd
+
+        if task_df is None or len(task_df) == 0 or "time" not in task_df.columns:
+            return float(default_dt_s)
+        sub = task_df[["participantKey", "episode", "time"]].dropna()
+        if len(sub) < 2:
+            return float(default_dt_s)
+        t_col = pd.to_datetime(sub["time"], utc=True)
+        tmp = sub.assign(_t=t_col).sort_values(["participantKey", "episode", "_t"])
+        diffs = tmp.groupby(["participantKey", "episode"], sort=False)["_t"].diff().dt.total_seconds()
+        pos = diffs[(diffs > 1e-4) & (diffs < 5.0)]
+        if len(pos) > 0:
+            return float(pos.median())
+    except Exception:
+        pass
+    return float(default_dt_s)
+
+
+def build_state_window_from_history(
+    state_vecs: list[np.ndarray] | np.ndarray,
+    times_s: list[float] | np.ndarray,
+    *,
+    window_s: float = 6.0,
+    rate_hz: float = 5.2,
+) -> np.ndarray:
+    """Resample an episode's state history up to current step onto ``[window_steps, state_dim]``.
+
+    Matches ``_match_windows_to_episode_state_windows`` in ``src/models/state_window_decoder.py``:
+    samples ``window_steps = round(window_s * rate_hz)`` uniform grid points over
+    ``[t_end - window_s, t_end)`` using zero-order hold and left-clamping to step 0.
+    """
+    ep_mat = np.asarray(state_vecs, dtype=np.float64)
+    if ep_mat.ndim == 1:
+        ep_mat = ep_mat[None, :]
+    t_arr = np.asarray(times_s, dtype=np.float64).ravel()
+    window_steps = max(2, int(round(float(window_s) * float(rate_hz))))
+    if len(ep_mat) == 1 or len(t_arr) <= 1:
+        return np.repeat(ep_mat[:1], window_steps, axis=0)
+
+    t_end = float(t_arr[-1])
+    grid_t = (t_end - float(window_s)) + (np.arange(window_steps, dtype=np.float64) / float(rate_hz))
+    pos = np.searchsorted(t_arr, grid_t, side="right") - 1
+    pos = np.clip(pos, 0, len(ep_mat) - 1)
+    return ep_mat[pos]
+
+
+def build_episode_state_windows(
+    state_vecs: list[np.ndarray] | np.ndarray,
+    times_s: list[float] | np.ndarray,
+    *,
+    window_s: float = 6.0,
+    rate_hz: float = 5.2,
+) -> np.ndarray:
+    """Vectorized ``[T_ep, window_steps, state_dim]`` state-window builder for a full episode."""
+    ep_mat = np.asarray(state_vecs, dtype=np.float64)
+    if ep_mat.ndim == 1:
+        ep_mat = ep_mat[None, :]
+    t_arr = np.asarray(times_s, dtype=np.float64).ravel()
+    n_steps = len(ep_mat)
+    window_steps = max(2, int(round(float(window_s) * float(rate_hz))))
+    offsets = np.arange(window_steps, dtype=np.float64) / float(rate_hz)
+    # [T_ep, window_steps]
+    grid_t = (t_arr[:, None] - float(window_s)) + offsets[None, :]
+    pos = np.searchsorted(t_arr, grid_t, side="right") - 1
+    max_idx = np.arange(n_steps, dtype=np.int64)[:, None]
+    pos = np.clip(pos, 0, max_idx)
+    return ep_mat[pos]
+
+
+def _predict_state_clf_batch(clf, state_input: np.ndarray, *, participant=None):
+    """Run ``clf`` in one pass on ``state_input`` (``[N, D]`` or ``[N, W, D]``)."""
+    if participant is not None and hasattr(clf, "set_participant"):
+        clf.set_participant(participant)
+    if hasattr(clf, "predict_state_and_proba"):
+        return clf.predict_state_and_proba(state_input, participant=participant)
+    if hasattr(clf, "predict_with_features"):
+        y_pred, proba, _ = clf.predict_with_features(state_input, participant=participant)
+        return y_pred, proba
+    if hasattr(clf, "predict_state"):
+        signals = clf.predict_state(state_input, participant=participant)
+        try:
+            probs = clf.predict_proba_state(state_input, participant=participant)
+        except Exception:
+            probs = "regression"
+        return signals, probs
+    signals = clf.predict(state_input, participant=participant)
+    try:
+        probs = clf.predict_proba(state_input, participant=participant)
+    except Exception:
+        probs = "regression"
+    return signals, probs
+
+
 def classify_state_at_time(
     clf,
     *,
@@ -425,58 +614,74 @@ def classify_state_at_time(
     step_idx,
     processor,
     timestamp,
+    decoder_source: str = "state_window",
     participant=None,
     window_duration_s: float = 8.0,
+    fnirs_rate_hz: float = 5.2,
     fnirs_channels=None,
     granularity: str = "binary",
     buffer=None,
     shift: float = 0.0,
     require_goal: bool | None = None,
 ):
-    """Eval-aligned classification with the single-frame state decoder.
+    """Eval-aligned classification with either single-frame or multi-step ``StateToWindowDecoder``.
 
-    The single-frame decoder was fit on the state at the **end** of each
-    window's event span (``state_window_decoder_single_frame.py:566-612``),
-    i.e. the state at event time ``t`` for a label window ``[t - window_s, t]``.
-    At an RL step we therefore feed the state at that step's timestamp — no
-    raw fNIRS window is needed.
+    - For ``state_window_single_frame*``: feeds the ``[state_dim]`` state at ``step_idx``.
+    - For ``state_window*`` (summary / flatten): resamples the episode's ``[0 .. step_idx]``
+      state trajectory onto ``[window_steps, state_dim]`` matching training.
 
-    Returns the same ``(signal, probs, y_true, scoreable)`` tuple as
-    :func:`classify_fnirs_at_time`, so reward/Q/priority augmentation and the
-    offline metrics need no changes.
+    Returns ``(signal, probs, y_true, scoreable)`` matching :func:`classify_fnirs_at_time`.
     """
+    import pandas as pd
     from src.models.state_window_decoder_single_frame import extract_row_state
 
     if rows is None or step_idx is None:
         raise ValueError("classify_state_at_time requires rows and step_idx")
 
-    s_val = rows["states"].iloc[step_idx]
-    g_val = rows["desired_goal"].iloc[step_idx] if "desired_goal" in rows.columns else None
+    has_goal = "desired_goal" in rows.columns
     if require_goal is None:
         cond = rows["condition"].iloc[step_idx] if "condition" in rows.columns else None
         require_goal = cond is not None and str(cond).strip().upper().startswith("R")
 
-    state_vec = extract_row_state(s_val, g_val, require_goal=bool(require_goal))
-    if state_vec is None:
-        return 0.0, 0.0, None, False
-
-    if participant is not None and hasattr(clf, "set_participant"):
-        clf.set_participant(participant)
-
-    # SubjectStateDecoderBank routes by participant; a bare StateToWindowDecoder
-    # exposes predict/predict_proba directly.
-    if hasattr(clf, "predict_state"):
-        signal = clf.predict_state(state_vec, participant=participant)[0]
-        try:
-            probs = clf.predict_proba_state(state_vec, participant=participant)[0]
-        except Exception:
-            probs = "regression"
+    multi_step = _is_multi_step_state_clf(clf, decoder_source)
+    if multi_step:
+        valid_vecs: list[np.ndarray] = []
+        valid_t_s: list[float] = []
+        t0_ts = None
+        for k in range(int(step_idx) + 1):
+            s_k = rows["states"].iloc[k]
+            g_k = rows["desired_goal"].iloc[k] if has_goal else None
+            v_k = extract_row_state(s_k, g_k, require_goal=bool(require_goal))
+            if v_k is None:
+                continue
+            t_k = pd.to_datetime(rows["time"].iloc[k], utc=True)
+            if pd.isna(t_k):
+                continue
+            if t0_ts is None:
+                t0_ts = t_k
+            valid_vecs.append(v_k)
+            valid_t_s.append(float((t_k - t0_ts).total_seconds()))
+        if not valid_vecs:
+            return 0.0, 0.0, None, False
+        win_s = float(getattr(clf, "window_s", window_duration_s))
+        rate = float(getattr(clf, "rate_hz", fnirs_rate_hz))
+        state_win = build_state_window_from_history(
+            valid_vecs, valid_t_s, window_s=win_s, rate_hz=rate
+        )
+        state_input = state_win[None, :, :]
     else:
-        signal = clf.predict(state_vec, participant=participant)[0]
-        try:
-            probs = clf.predict_proba(state_vec, participant=participant)[0]
-        except Exception:
-            probs = "regression"
+        s_val = rows["states"].iloc[step_idx]
+        g_val = rows["desired_goal"].iloc[step_idx] if has_goal else None
+        state_vec = extract_row_state(s_val, g_val, require_goal=bool(require_goal))
+        if state_vec is None:
+            return 0.0, 0.0, None, False
+        state_input = state_vec[None, :]
+
+    signals, probs_batch = _predict_state_clf_batch(
+        clf, state_input, participant=participant
+    )
+    signal = signals[0]
+    probs = probs_batch if isinstance(probs_batch, str) else probs_batch[0]
 
     # Keep the smoothing buffer in sync (same delayed sample fNIRS path uses).
     if buffer is not None:
@@ -503,6 +708,145 @@ def classify_state_at_time(
     return signal, probs, y_true, bool(valid)
 
 
+def classify_online_state_step(
+    clf,
+    *,
+    state,
+    desired_goal=None,
+    ep_state_history: list[np.ndarray],
+    ep_time_history: list[float],
+    step_time_s: float,
+    decoder_source: str = "state_window",
+    window_duration_s: float = 6.0,
+    fnirs_rate_hz: float = 5.2,
+    buffer=None,
+):
+    """Classify a single online RL simulator step using ``StateToWindowDecoder``."""
+    s_arr = np.asarray(state, dtype=np.float64).ravel()
+    if desired_goal is not None:
+        g_arr = np.asarray(desired_goal, dtype=np.float64).ravel()
+        step_vec = np.concatenate([s_arr, g_arr])
+    else:
+        step_vec = s_arr
+
+    ep_state_history.append(step_vec)
+    ep_time_history.append(float(step_time_s))
+
+    if _is_multi_step_state_clf(clf, decoder_source):
+        win_s = float(getattr(clf, "window_s", window_duration_s))
+        rate = float(getattr(clf, "rate_hz", fnirs_rate_hz))
+        state_win = build_state_window_from_history(
+            ep_state_history, ep_time_history, window_s=win_s, rate_hz=rate
+        )
+        state_input = state_win[None, :, :]
+    else:
+        state_input = step_vec[None, :]
+
+    signals, probs_batch = _predict_state_clf_batch(
+        clf, state_input, participant=None
+    )
+    signal = signals[0]
+    probs = probs_batch if isinstance(probs_batch, str) else probs_batch[0]
+
+    if buffer is not None:
+        buffer.classifications.append(signal)
+    return signal, probs
+
+
+def augment_online_robot_episode(
+    online_ep: dict,
+    *,
+    clf,
+    ml,
+    agent,
+    flags: list,
+    means: tuple,
+    beta: float,
+    granularity: str,
+    buffer,
+    smoothing_window_size: int = 1,
+    noise: float = 0.0,
+    buffer_type: str = "PER",
+    decoder_source: str = "state_window",
+    window_duration_s: float = 6.0,
+    fnirs_rate_hz: float = 5.2,
+    step_dt_s: float = 0.106,
+) -> float:
+    """Batch-predict neural signals across an online Fetch episode and apply neuro-augmentation."""
+    n_steps = len(online_ep["state"])
+    if n_steps == 0 or 0 in flags:
+        return float(sum(online_ep["reward"]))
+
+    state_vecs = np.hstack(
+        [
+            np.asarray(online_ep["state"], dtype=np.float64),
+            np.asarray(online_ep["desired_goal"], dtype=np.float64),
+        ]
+    )
+    times_s = np.arange(n_steps, dtype=np.float64) * float(step_dt_s)
+
+    if _is_multi_step_state_clf(clf, decoder_source):
+        win_s = float(getattr(clf, "window_s", window_duration_s))
+        rate = float(getattr(clf, "rate_hz", fnirs_rate_hz))
+        batch_input = build_episode_state_windows(
+            state_vecs, times_s, window_s=win_s, rate_hz=rate
+        )
+    else:
+        batch_input = state_vecs
+
+    signals, probs_batch = _predict_state_clf_batch(
+        clf, batch_input, participant=None
+    )
+    is_cont = str(granularity)[0].lower() == "c"
+
+    if buffer is not None:
+        buffer.clear()
+
+    total_reward = 0.0
+    for t in range(n_steps):
+        sig_t = signals[t]
+        if is_cont or isinstance(probs_batch, str):
+            probs_t = "regression"
+        else:
+            probs_t = probs_batch[t]
+
+        if buffer is not None:
+            buffer.classifications.append(sig_t)
+            smoothed_sig = buffer.get_neural_credit(
+                granularity=granularity, X=max(1, int(smoothing_window_size))
+            )
+        else:
+            smoothed_sig = float(sig_t) if is_cont else int(sig_t)
+
+        if noise > 0.0 and ml is not None:
+            smoothed_sig = ml.noisy_output(
+                clf, smoothed_sig, granularity, flip_rate=noise
+            )
+
+        rew_t, prio_t, q_aug_t = neuro_augment_transition(
+            float(online_ep["reward"][t]),
+            neural_signal=smoothed_sig,
+            clf_probs=probs_t,
+            means=means,
+            beta=beta,
+            flags=flags,
+            agent=agent,
+            algorithm="DDPG",
+            action=online_ep["action"][t],
+            state=online_ep["state"][t],
+            next_state=online_ep["next_state"][t],
+            done=online_ep["done"][t],
+            goal=online_ep["desired_goal"][t],
+            buffer_type=buffer_type,
+        )
+        online_ep["reward"][t] = rew_t
+        online_ep["transition_priority"][t] = prio_t
+        online_ep["q_augmentation"][t] = q_aug_t
+        total_reward += rew_t
+
+    return total_reward
+
+
 def classify_neural_at_time(
     clf,
     *,
@@ -513,22 +857,25 @@ def classify_neural_at_time(
     step_idx=None,
     participant=None,
     window_duration_s: float = 8.0,
+    fnirs_rate_hz: float = 5.2,
     fnirs_channels=None,
     granularity: str = "binary",
     buffer=None,
     shift: float = 0.0,
     require_goal: bool | None = None,
 ):
-    """Dispatch to the fNIRS-window or single-frame state decoder path."""
-    if str(decoder_source).lower().strip() == "state_window_single_frame":
+    """Dispatch to the fNIRS-window or state-to-window decoder path."""
+    if is_state_decoder_source(decoder_source):
         return classify_state_at_time(
             clf,
             rows=rows,
             step_idx=step_idx,
             processor=processor,
             timestamp=timestamp,
+            decoder_source=decoder_source,
             participant=participant,
             window_duration_s=window_duration_s,
+            fnirs_rate_hz=fnirs_rate_hz,
             fnirs_channels=fnirs_channels,
             granularity=granularity,
             buffer=buffer,

@@ -465,7 +465,12 @@ class StateToWindowDecoder:
             raise RuntimeError("StateToWindowDecoder has not been fitted yet.")
         S = self._prepare_encoded_input(observation, desired_goal, is_fit=False)
         S_scaled = self._scale_state(S)
-        pred_scaled = np.asarray(self.feature_regressor.predict(S_scaled), dtype=np.float64)
+        if isinstance(self.feature_regressor, Ridge) and hasattr(self.feature_regressor, "coef_"):
+            coef = np.asarray(self.feature_regressor.coef_, dtype=np.float64)
+            intercept = np.asarray(self.feature_regressor.intercept_, dtype=np.float64)
+            pred_scaled = S_scaled @ coef.T + intercept
+        else:
+            pred_scaled = np.asarray(self.feature_regressor.predict(S_scaled), dtype=np.float64)
         return self._unscale_features(pred_scaled)
 
     def predict(
@@ -612,6 +617,8 @@ class StateToWindowDecoder:
 class SubjectStateDecoderBank(SubjectDecoderBank):
     """Per-subject / ensemble bank of ``StateToWindowDecoder`` models."""
 
+    is_multi_step_state_decoder: bool = True
+
     def _window_steps_hint(self) -> int | None:
         first = next(iter(self.models.values()), None)
         ws = getattr(first, "window_steps", 0)
@@ -621,6 +628,46 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         first = next(iter(self.models.values()), None)
         sd = getattr(first, "per_step_state_dim", 0)
         return int(sd) if sd and sd > 0 else None
+
+    @property
+    def window_steps(self) -> int:
+        return self._window_steps_hint() or 31
+
+    @property
+    def window_s(self) -> float:
+        first = next(iter(self.models.values()), None)
+        return float(getattr(first, "window_s", 6.0))
+
+    @property
+    def rate_hz(self) -> float:
+        first = next(iter(self.models.values()), None)
+        return float(getattr(first, "rate_hz", 5.2))
+
+    def _ensemble_predict(self, S_3d: np.ndarray) -> tuple[np.ndarray, np.ndarray | str]:
+        if len(self.models) == 1:
+            only = next(iter(self.models.values()))
+            y_pred, proba, _ = only.predict_with_features(S_3d)
+            return y_pred, proba
+        if self.granularity.startswith("c"):
+            preds = np.column_stack([m.predict(S_3d) for m in self.models.values()])
+            return preds.mean(axis=1), "regression"
+        if all(hasattr(m, "predict_proba") for m in self.models.values()):
+            probas = []
+            for m in self.models.values():
+                p = m.predict_proba(S_3d)
+                if self.classes_ is not None and m.classes_ is not None:
+                    aligned = np.zeros((len(S_3d), len(self.classes_)), dtype=float)
+                    for j, c in enumerate(m.classes_):
+                        if c in self.classes_:
+                            aligned[:, list(self.classes_).index(c)] = p[:, j]
+                    probas.append(aligned)
+                else:
+                    probas.append(p)
+            avg_proba = np.mean(probas, axis=0)
+            return self.classes_[np.argmax(avg_proba, axis=1)], avg_proba
+        votes = np.column_stack([m.predict(S_3d).astype(int) for m in self.models.values()])
+        out = [np.unique(row, return_counts=True)[0][np.argmax(np.unique(row, return_counts=True)[1])] for row in votes]
+        return np.asarray(out), "regression"
 
     def predict_features_for(
         self,
@@ -650,11 +697,37 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
             window_steps=self._window_steps_hint(),
             per_step_dim=self._step_dim_hint(),
         )
-        if self.mode in ("single_subject", "matched", "per_subject"):
-            model, _ = self._resolve(None)
-            return model.predict_features(S_3d)
+        if len(self.models) == 1:
+            return next(iter(self.models.values())).predict_features(S_3d)
+        if self.mode in ("single_subject", "matched", "per_subject") and self._active_pid in self.models:
+            return self.models[self._active_pid].predict_features(S_3d)
         preds = [m.predict_features(S_3d) for m in self.models.values()]
         return np.mean(preds, axis=0)
+
+    def predict_state_and_proba(
+        self,
+        observation: Any,
+        desired_goal: Any = None,
+        *,
+        participant: Any = None,
+    ) -> tuple[np.ndarray, np.ndarray | str]:
+        """Single-pass prediction of ``(signal, proba)`` for offline or online RL."""
+        S_3d = format_state_window(
+            observation,
+            desired_goal,
+            window_steps=self._window_steps_hint(),
+            per_step_dim=self._step_dim_hint(),
+        )
+        if participant is not None:
+            pid = normalize_pid(participant)
+            if pid in self.models:
+                y_pred, proba, _ = self.models[pid].predict_with_features(S_3d)
+                return y_pred, proba
+            if self.mode in ("single_subject", "matched", "per_subject"):
+                raise KeyError(
+                    f"No decoder for participant {pid!r}. Available: {sorted(self.models)}"
+                )
+        return self._ensemble_predict(S_3d)
 
     def predict_state(
         self,
@@ -663,15 +736,10 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         *,
         participant: Any = None,
     ) -> np.ndarray:
-        S_3d = format_state_window(
-            observation,
-            desired_goal,
-            window_steps=self._window_steps_hint(),
-            per_step_dim=self._step_dim_hint(),
+        y_pred, _ = self.predict_state_and_proba(
+            observation, desired_goal, participant=participant
         )
-        if participant is not None:
-            return self.predict_for(S_3d, participant)
-        return self.predict(S_3d)
+        return y_pred
 
     def predict_proba_state(
         self,
@@ -680,15 +748,12 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         *,
         participant: Any = None,
     ) -> np.ndarray:
-        S_3d = format_state_window(
-            observation,
-            desired_goal,
-            window_steps=self._window_steps_hint(),
-            per_step_dim=self._step_dim_hint(),
+        _, proba = self.predict_state_and_proba(
+            observation, desired_goal, participant=participant
         )
-        if participant is not None:
-            return self.predict_proba_for(S_3d, participant)
-        return self.predict_proba(S_3d)
+        if isinstance(proba, str):
+            raise AttributeError("predict_proba_state unavailable for regression")
+        return proba
 
 
 def _compute_clf_auc(

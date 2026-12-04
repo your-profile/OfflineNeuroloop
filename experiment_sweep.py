@@ -193,6 +193,17 @@ def build_cfg(
                 "pretrained_success_rate": domain_cfg["experiment"]["pretrained_success_rate"],
             }
         )
+        for opt_exp_key in (
+            "decoder_mode",
+            "decoder_source",
+            "state_window_mode",
+            "state_regressor_type",
+            "decoder_episode_fraction",
+            "mlp_episode_fraction",
+            "min_holdout_f1",
+        ):
+            if opt_exp_key in domain_cfg["experiment"]:
+                cfg["experiment"][opt_exp_key] = domain_cfg["experiment"][opt_exp_key]
         mlp_update = {
             "type": domain_cfg["mlp"].get("type", "lda"),
             "model_noise": domain_cfg["mlp"].get("model_noise", 0.0),
@@ -212,6 +223,9 @@ def build_cfg(
             "reg_alpha",
             "binary_activation",
             "ternary_activation",
+            "window_mode",
+            "state_regressor_type",
+            "state_hidden_layer_sizes",
         ):
             if key in domain_cfg["mlp"]:
                 mlp_update[key] = domain_cfg["mlp"][key]

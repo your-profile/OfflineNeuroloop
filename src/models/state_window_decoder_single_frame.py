@@ -288,7 +288,12 @@ class StateToWindowDecoder:
                 "(or np.concatenate([observation, desired_goal]))."
             )
         S_scaled = self._scale_state(S)
-        pred_scaled = np.asarray(self.feature_regressor.predict(S_scaled), dtype=np.float64)
+        if isinstance(self.feature_regressor, Ridge) and hasattr(self.feature_regressor, "coef_"):
+            coef = np.asarray(self.feature_regressor.coef_, dtype=np.float64)
+            intercept = np.asarray(self.feature_regressor.intercept_, dtype=np.float64)
+            pred_scaled = S_scaled @ coef.T + intercept
+        else:
+            pred_scaled = np.asarray(self.feature_regressor.predict(S_scaled), dtype=np.float64)
         return self._unscale_features(pred_scaled)
 
     def predict(
@@ -435,6 +440,34 @@ class StateToWindowDecoder:
 class SubjectStateDecoderBank(SubjectDecoderBank):
     """Per-subject / ensemble bank of single-frame ``StateToWindowDecoder`` models."""
 
+    is_multi_step_state_decoder: bool = False
+
+    def _ensemble_predict(self, S: np.ndarray) -> tuple[np.ndarray, np.ndarray | str]:
+        if len(self.models) == 1:
+            only = next(iter(self.models.values()))
+            y_pred, proba, _ = only.predict_with_features(S)
+            return y_pred, proba
+        if self.granularity.startswith("c"):
+            preds = np.column_stack([m.predict(S) for m in self.models.values()])
+            return preds.mean(axis=1), "regression"
+        if all(hasattr(m, "predict_proba") for m in self.models.values()):
+            probas = []
+            for m in self.models.values():
+                p = m.predict_proba(S)
+                if self.classes_ is not None and m.classes_ is not None:
+                    aligned = np.zeros((len(S), len(self.classes_)), dtype=float)
+                    for j, c in enumerate(m.classes_):
+                        if c in self.classes_:
+                            aligned[:, list(self.classes_).index(c)] = p[:, j]
+                    probas.append(aligned)
+                else:
+                    probas.append(p)
+            avg_proba = np.mean(probas, axis=0)
+            return self.classes_[np.argmax(avg_proba, axis=1)], avg_proba
+        votes = np.column_stack([m.predict(S).astype(int) for m in self.models.values()])
+        out = [np.unique(row, return_counts=True)[0][np.argmax(np.unique(row, return_counts=True)[1])] for row in votes]
+        return np.asarray(out), "regression"
+
     def predict_features_for(
         self,
         observation: Any,
@@ -453,11 +486,32 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         desired_goal: Any = None,
     ) -> np.ndarray:
         S = format_state_representation(observation, desired_goal)
-        if self.mode in ("single_subject", "matched", "per_subject"):
-            model, _ = self._resolve(None)
-            return model.predict_features(S)
+        if len(self.models) == 1:
+            return next(iter(self.models.values())).predict_features(S)
+        if self.mode in ("single_subject", "matched", "per_subject") and self._active_pid in self.models:
+            return self.models[self._active_pid].predict_features(S)
         preds = [m.predict_features(S) for m in self.models.values()]
         return np.mean(preds, axis=0)
+
+    def predict_state_and_proba(
+        self,
+        observation: Any,
+        desired_goal: Any = None,
+        *,
+        participant: Any = None,
+    ) -> tuple[np.ndarray, np.ndarray | str]:
+        """Single-pass prediction of ``(signal, proba)`` for offline or online RL."""
+        S = format_state_representation(observation, desired_goal)
+        if participant is not None:
+            pid = normalize_pid(participant)
+            if pid in self.models:
+                y_pred, proba, _ = self.models[pid].predict_with_features(S)
+                return y_pred, proba
+            if self.mode in ("single_subject", "matched", "per_subject"):
+                raise KeyError(
+                    f"No decoder for participant {pid!r}. Available: {sorted(self.models)}"
+                )
+        return self._ensemble_predict(S)
 
     def predict_state(
         self,
@@ -466,10 +520,10 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         *,
         participant: Any = None,
     ) -> np.ndarray:
-        S = format_state_representation(observation, desired_goal)
-        if participant is not None:
-            return self.predict_for(S, participant)
-        return self.predict(S)
+        y_pred, _ = self.predict_state_and_proba(
+            observation, desired_goal, participant=participant
+        )
+        return y_pred
 
     def predict_proba_state(
         self,
@@ -478,10 +532,12 @@ class SubjectStateDecoderBank(SubjectDecoderBank):
         *,
         participant: Any = None,
     ) -> np.ndarray:
-        S = format_state_representation(observation, desired_goal)
-        if participant is not None:
-            return self.predict_proba_for(S, participant)
-        return self.predict_proba(S)
+        _, proba = self.predict_state_and_proba(
+            observation, desired_goal, participant=participant
+        )
+        if isinstance(proba, str):
+            raise AttributeError("predict_proba_state unavailable for regression")
+        return proba
 
 
 def _compute_clf_auc(

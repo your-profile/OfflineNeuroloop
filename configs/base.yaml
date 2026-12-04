@@ -1,7 +1,7 @@
 experiment: 
   participant_list: [10, 11, 18, 19]
   decoder_mode: single_subject            # pooled | single_subject | ensemble
-  decoder_source: fnirs                   # fnirs | state_window_single_frame
+  decoder_source: fnirs                   # fnirs | state_window | state_window_summary | state_window_flatten | state_window_single_frame (+ _mlp)
   verbose: False
 
 neural:

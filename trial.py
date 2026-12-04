@@ -12,10 +12,15 @@ from src.neural.loader import DataLoader
 from src.neural.preprocessing import DatasetProcessor
 from src.models.model_training import ModelTrainer
 from src.models.decoder_bank import SubjectDecoderBank, normalize_pid
-from src.models.state_window_decoder_single_frame import (
-    SubjectStateDecoderBank,
-    train_subject_state_window_decoder,
+from src.models.state_window_decoder import (
+    SubjectStateDecoderBank as MultiStepStateDecoderBank,
+    train_subject_state_window_decoder as train_subject_state_window_decoder_multi,
 )
+from src.models.state_window_decoder_single_frame import (
+    SubjectStateDecoderBank as SingleFrameStateDecoderBank,
+    train_subject_state_window_decoder as train_subject_state_window_decoder_single_frame,
+)
+from src.rl_loop.utils_rl import is_state_decoder_source, parse_state_decoder_config
 from src.seed_utils import set_global_seed
 from sklearn.model_selection import train_test_split
 import src.utils as utils
@@ -350,6 +355,8 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
     decoder_source = str(
         cfg["experiment"].get("decoder_source", "fnirs")
     ).lower().strip()
+    state_cfg = parse_state_decoder_config(decoder_source, cfg)
+    use_state_decoder = bool(state_cfg["is_state"])
     decoder_type = str(cfg.get("mlp", {}).get("type", "lda")).lower()
     decoder_fraction = float(
         cfg.get("experiment", {}).get(
@@ -398,16 +405,19 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
         for pid, grp in decoder_eps.groupby("pid", sort=True):
             agent_grp = agent_eps[agent_eps["pid"] == pid]
             n_dec_eps = int(len(grp))
-            n_rl_eps = int(len(agent_grp))
-            if decoder_source == "state_window_single_frame":
-                clf_i, report_i = train_subject_state_window_decoder(
-                    pid,
-                    condition_list,
-                    processed_dir,
-                    labeled_dir,
-                    task_df,
-                    decoder_keys=_keys(grp),
-                    agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+            n_rl_eps = int(len(grp) + len(agent_grp)) if use_state_decoder else int(len(agent_grp))
+            if use_state_decoder:
+                train_state_fn = (
+                    train_subject_state_window_decoder_single_frame
+                    if state_cfg["single_frame"]
+                    else train_subject_state_window_decoder_multi
+                )
+                extra_state_kw = (
+                    {}
+                    if state_cfg["single_frame"]
+                    else {"window_mode": state_cfg["window_mode"]}
+                )
+                common_state_kw = dict(
                     granularity=granularity,
                     window_s=float(cfg["neural"]["window_size_s"]),
                     step_s=float(cfg["neural"].get("step_size_s", 1.0)),
@@ -416,25 +426,51 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                     temporal_shift=float(cfg["neural"].get("temporal_shift", 0.0)),
                     channels=list(decoder_channels),
                     pairs=list(decoder_pairs),
-                    regressor_type="ridge",
+                    regressor_type=state_cfg["regressor_type"],
                     ridge_alpha=float(mlp_cfg.get("ridge_alpha", 10.0)),
+                    hidden_layer_sizes=state_cfg["hidden_layer_sizes"],
                     seed=trial_seed,
+                    **extra_state_kw,
+                )
+
+                # Step 1: Screen participant on the 65/35 time-ordered holdout split.
+                screen_clf, screen_rep = train_state_fn(
+                    pid,
+                    condition_list,
+                    processed_dir,
+                    labeled_dir,
+                    task_df,
+                    decoder_keys=_keys(grp),
+                    agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+                    **common_state_kw,
                 )
                 err = None
                 f1 = None
-                if clf_i is None:
+                auc = None
+                surr_f1 = None
+                surr_auc = None
+                if screen_clf is None:
                     err = (
-                        report_i.get("error", report_i)
-                        if isinstance(report_i, dict)
-                        else report_i
+                        screen_rep.get("error", screen_rep)
+                        if isinstance(screen_rep, dict)
+                        else screen_rep
                     )
                 else:
-                    f1 = _holdout_f1(report_i)
-                    if f1 is None or f1 < min_holdout_f1:
-                        err = f"holdout_f1 {f1} < {min_holdout_f1}"
+                    surr_f1 = _holdout_f1(screen_rep)
+                    surr_auc = screen_rep.get("holdout_auc")
+                    if str(granularity).lower().startswith("c"):
+                        f1 = screen_rep.get("oracle_neural_spearman", surr_f1)
+                    else:
+                        f1 = screen_rep.get("oracle_neural_f1")
+                        if f1 is None:
+                            f1 = surr_f1
+                        auc = screen_rep.get("oracle_neural_auc", surr_auc)
+                        if min_holdout_f1 > 0.0 and (f1 is None or f1 < min_holdout_f1):
+                            err = f"holdout_f1 {f1} < {min_holdout_f1}"
+
                 if err is not None:
                     detail = (
-                        report_i.get("detail") if isinstance(report_i, dict) else None
+                        screen_rep.get("detail") if isinstance(screen_rep, dict) else None
                     )
                     msg = f"  skip pid={pid}: {err}"
                     if detail:
@@ -449,38 +485,74 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                             n_decoder_episodes=n_dec_eps,
                             n_rl_episodes=n_rl_eps,
                             n_train=(
-                                report_i.get("n_train")
-                                if isinstance(report_i, dict)
+                                screen_rep.get("n_train")
+                                if isinstance(screen_rep, dict)
                                 else None
                             ),
                             n_holdout=(
-                                report_i.get("n_holdout")
-                                if isinstance(report_i, dict)
+                                screen_rep.get("n_holdout")
+                                if isinstance(screen_rep, dict)
                                 else None
                             ),
                             holdout_f1=f1,
-                            holdout_auc=(
-                                report_i.get("holdout_auc")
-                                if isinstance(report_i, dict)
-                                else None
-                            ),
+                            holdout_auc=auc,
+                            surrogate_holdout_f1=surr_f1,
+                            surrogate_holdout_auc=surr_auc,
                             window_s=(
-                                report_i.get("window_s")
-                                if isinstance(report_i, dict)
+                                screen_rep.get("window_s")
+                                if isinstance(screen_rep, dict)
                                 else None
                             ),
                             temporal_shift=(
-                                report_i.get("temporal_shift")
-                                if isinstance(report_i, dict)
+                                screen_rep.get("temporal_shift")
+                                if isinstance(screen_rep, dict)
                                 else None
                             ),
                         )
                     )
                     continue
+
+                # Step 2: Refit Stage-2 & Stage-1 decoders on 100% of this kept subject's episodes.
+                all_subj_keys = _keys(grp) | (_keys(agent_grp) if len(agent_grp) else set())
+                clf_i, report_i = train_state_fn(
+                    pid,
+                    condition_list,
+                    processed_dir,
+                    labeled_dir,
+                    task_df,
+                    decoder_keys=all_subj_keys,
+                    agent_keys=set(),
+                    **common_state_kw,
+                )
+                if clf_i is None:
+                    # Fallback to screened decoder if full-episode refit unexpectedly fails
+                    clf_i, report_i = screen_clf, screen_rep
+                else:
+                    report_i["n_train_screen"] = screen_rep.get("n_train")
+                    report_i["n_holdout"] = screen_rep.get("n_holdout")
+                    report_i["holdout_f1"] = f1
+                    report_i["holdout_auc"] = auc
+                    report_i["holdout_metric"] = f1
+                    report_i["metric_name"] = (
+                        "Spearman" if str(granularity).lower().startswith("c") else "macroF1"
+                    )
+                    report_i["oracle_neural_f1"] = f1
+                    report_i["oracle_neural_auc"] = auc
+                    report_i["surrogate_holdout_f1"] = surr_f1
+                    report_i["surrogate_holdout_auc"] = surr_auc
+                    report_i["refit_on_all_episodes"] = True
+                    report_i.pop("note", None)
+                    clf_i.holdout_metric = f1
+
+                mode_desc = (
+                    f"single_frame/{state_cfg['regressor_type']}"
+                    if state_cfg["single_frame"]
+                    else f"window_{state_cfg['window_mode']}/{state_cfg['regressor_type']}"
+                )
                 print(
-                    f"  fitted pid={pid} single-frame ridge | train={report_i['n_train']} "
-                    f"holdout={report_i['n_holdout']} | holdout F1={f1} "
-                    f"AUC={report_i.get('holdout_auc')}"
+                    f"  fitted pid={pid} state-decoder ({mode_desc}) | "
+                    f"screen(tr={screen_rep['n_train']}, ho={screen_rep['n_holdout']}) "
+                    f"real_F1={f1} surr_F1={surr_f1} -> refit 100% (windows={report_i['n_train']})"
                 )
             elif use_eval_decoder:
                 from src.models.eval_compatible import train_subject_eval_decoder
@@ -595,6 +667,9 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
                     n_holdout=report_i.get("n_holdout") if isinstance(report_i, dict) else None,
                     holdout_f1=_holdout_f1(report_i),
                     holdout_auc=report_i.get("holdout_auc") if isinstance(report_i, dict) else None,
+                    surrogate_holdout_f1=report_i.get("surrogate_holdout_f1") if isinstance(report_i, dict) else None,
+                    surrogate_holdout_auc=report_i.get("surrogate_holdout_auc") if isinstance(report_i, dict) else None,
+                    refit_on_all_episodes=report_i.get("refit_on_all_episodes", False) if isinstance(report_i, dict) else False,
                     window_s=report_i.get("window_s") if isinstance(report_i, dict) else cfg["neural"].get("window_size_s"),
                     temporal_shift=report_i.get("temporal_shift") if isinstance(report_i, dict) else cfg["neural"].get("temporal_shift"),
                     step_s=cfg["neural"].get("step_size_s", 1.0),
@@ -637,8 +712,13 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
             )
 
         bank_mode = "ensemble" if decoder_mode == "ensemble" else "single_subject"
-        if decoder_source == "state_window_single_frame":
-            classifier = SubjectStateDecoderBank(
+        if use_state_decoder:
+            bank_cls = (
+                SingleFrameStateDecoderBank
+                if state_cfg["single_frame"]
+                else MultiStepStateDecoderBank
+            )
+            classifier = bank_cls(
                 models, mode=bank_mode, granularity=granularity, reports=reports
             )
         else:
@@ -650,9 +730,9 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
             print(f"--- pid {pid} ---\n{rep}")
         decoder_fit_reports = {str(k): v for k, v in reports.items()}
     else:
-        if decoder_source == "state_window_single_frame":
+        if use_state_decoder:
             raise ValueError(
-                "decoder_source=state_window_single_frame only supports "
+                f"decoder_source={decoder_source} only supports "
                 "decoder_mode in (single_subject, ensemble, per_subject, matched); "
                 "no pooled state-window trainer exists."
             )
@@ -675,6 +755,7 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
     model_hyperparameters = {
         "decoder_mode": decoder_mode,
         "decoder_source": decoder_source,
+        "state_decoder_config": state_cfg if use_state_decoder else None,
         "decoder_type": decoder_type,
         "decoder_channels": list(decoder_channels),
         "channel_tag": ch_tag,
@@ -705,23 +786,32 @@ def run(cfg, run_name="test", verbose=False, DATA_PATH=".", RESULTS_PATH=".", RE
     if decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
         model_hyperparameters["decoder_screen_path"] = str(screen_path)
 
-    # RL uses only held-out episodes (never used to fit the decoder).
     task_df = task_df.copy()
     task_df["participantKey"] = task_df["participantKey"].astype(str)
     task_df["episode"] = pd.to_numeric(task_df["episode"], errors="coerce").astype("Int64")
-    # Drop holdouts whose subject has no fitted decoder (single_subject/ensemble).
-    if decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
+    if use_state_decoder:
+        # State-to-window decoder predicts fNIRS features from state (screened on 65/35,
+        # refit on 100%), so RL uses ALL episodes of kept subjects + online rollouts.
+        ok_pids = set(classifier.models)
+        all_ep_keys = decoder_keys | agent_keys
+        task_df = task_df[
+            task_df["participantKey"].map(normalize_pid).isin(ok_pids)
+            & task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(all_ep_keys)
+        ].reset_index(drop=True)
+        print(f"RL task rows (100% of episodes for {len(ok_pids)} kept subjects): {len(task_df)}")
+    elif decoder_mode in ("single_subject", "ensemble", "per_subject", "matched"):
+        # Real fNIRS decoder uses only held-out episodes (never used to fit the decoder).
         ok_pids = set(classifier.models)
         task_df = task_df[
             task_df["participantKey"].map(normalize_pid).isin(ok_pids)
             & task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(agent_keys)
         ].reset_index(drop=True)
+        print(f"RL task rows after holdout filter: {len(task_df)}")
     else:
         task_df = task_df[
             task_df[["participantKey", "episode"]].apply(tuple, axis=1).isin(agent_keys)
         ].reset_index(drop=True)
-
-    print(f"RL task rows after holdout filter: {len(task_df)}")
+        print(f"RL task rows after holdout filter: {len(task_df)}")
     print(cfg)
 
     train_kwargs = dict(
