@@ -36,7 +36,7 @@ def main() -> None:
         "--by-integration",
         action="store_true",
         default=True,
-        help="Also write trial_results_{finetuning,interleaving,pretraining}.csv",
+        help="Also write trial_results_finetuning.csv",
     )
     args = parser.parse_args()
 

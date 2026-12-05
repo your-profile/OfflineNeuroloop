@@ -1,4 +1,0 @@
-pid,used,reason,decoder_fraction,n_decoder_episodes,n_rl_episodes,soft_weight,n_train,n_holdout,holdout_f1,holdout_auc,feedback_f1,window_s,temporal_shift,step_s,embargo_s
-008,True,kept,0.45,9,8,0.99,196,86,0.5232409381663112,0.8779761904761905,0.42785907859078587,5.0,2.5,0.5,5.0
-009,True,kept,0.45,10,8,0.99,261,89,0.7900943396226415,0.788265306122449,0.4374350986500519,5.0,1.0,0.5,5.0
-024,True,kept,0.45,9,8,0.95,488,211,0.6508918655515514,0.6436064387773557,0.6728291316526611,5.0,8.5,0.5,5.0

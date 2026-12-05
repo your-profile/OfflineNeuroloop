@@ -1,6 +1,6 @@
 experiment: 
   participant_list: [10, 11, 18, 19]
-  decoder_mode: single_subject            # pooled | single_subject | ensemble
+  decoder_mode: single_subject            # single_subject | ensemble
   verbose: False
 
 neural:
@@ -11,7 +11,6 @@ neural:
   sliding_window_size: 1
   beta: 1.0
   fnirs_rate_hz: 5.2
-  drop_suspect_channels: true   # true = intensity-only (drop DSphi), same as eval
 
 mlp:
   type: lda

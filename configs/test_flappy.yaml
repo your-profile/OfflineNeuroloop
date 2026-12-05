@@ -4,10 +4,10 @@ experiment:
   model_granularity: "binary"             # binary | ternary | continuous
   # Focus subjects with usable within-subject decoding (edit as needed)
   participant_list: [2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]  # 0.65 holdout F1 >= 0.55
-  decoder_mode: single_subject            # pooled | single_subject | ensemble
+  decoder_mode: single_subject            # single_subject | ensemble
   random_state: 42
   eval_update: 1000
-  integration_type: "baseline"
+  integration_type: "finetune"
   pretrained_success_rate: 0.0
   finetune_threshold: 0.0
   verbose: False
@@ -22,7 +22,6 @@ neural:
   step_size_s: 0.5               # binary: 1.0 | continuous: 0.5 | ternary: 1.0  
   beta: 1.0
   fnirs_rate_hz: 5.2
-  drop_suspect_channels: false   # true = intensity-only (drop DSphi), same as eval
 
 mlp:
   type: lda                       # lda (eval default) | mlp

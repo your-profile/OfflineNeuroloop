@@ -8,7 +8,7 @@
 #SBATCH --time=4:00:00
 #
 # One array task = one trial. Submit via submit_hpc.sh (default: parallel array).
-#   ./submit_hpc.sh manifests/flappy_pretrain_binary.csv
+#   ./submit_hpc.sh manifests/flappy_finetune_binary.csv
 
 set -euo pipefail
 

@@ -25,8 +25,8 @@ cd ~/OfflineNeuroloop    # submit from repo (sets NEUROLOOP_REPO)
 # 3) Submit one array job per CSV (9+ jobs for a large study)
 ./submit_hpc.sh --all
 
-# Or a single filtered manifest (e.g. 1665 Flappy binary pretrain trials)
-./submit_hpc.sh manifests/flappy_pretrain_binary.csv
+# Or a single filtered manifest (e.g. Flappy binary finetune trials)
+./submit_hpc.sh manifests/flappy_finetune_binary.csv
 ```
 
 Each submission is:

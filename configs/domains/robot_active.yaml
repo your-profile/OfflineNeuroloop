@@ -4,7 +4,8 @@ experiment:
   model_granularity: "binary"             # binary | ternary | continuous
   # High soft-gate weight subjects from LSTM 45/20/25 screen (w>=0.85)
   participant_list: [8, 9, 24]
-  decoder_mode: single_subject            # single_subject | ensemble | pooled
+  decoder_mode: single_subject            # single_subject | ensemble
+   
   random_state: 42
   pretrained_success_rate: 0.0
   finetune_threshold: 0.0
@@ -28,7 +29,6 @@ neural:
   step_size_s: 0.5
   beta: 1.0
   fnirs_rate_hz: 5.2
-  drop_suspect_channels: false
 
 mlp:
   type: lstm

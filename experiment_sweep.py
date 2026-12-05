@@ -53,8 +53,6 @@ NEURAL_CONDITION_MAP = {
 
 INTEGRATION_RESULTS_SUFFIX = {
     "finetune": "finetuning",
-    "interleave": "interleaving",
-    "pretrain": "pretraining",
 }
 
 # Wall-clock hints for SLURM.
@@ -238,10 +236,10 @@ def build_cfg(
             }
         )
 
-    cfg["experiment"]["integration_type"] = integration
-    # Manifest / sweep use "pretrain"; training loops use "baseline"
-    if cfg["experiment"]["integration_type"] == "pretrain":
-        cfg["experiment"]["integration_type"] = "baseline"
+    integration = str(integration).lower().strip()
+    if integration != "finetune":
+        raise ValueError(f"Only finetune integration is supported (got {integration!r})")
+    cfg["experiment"]["integration_type"] = "finetune"
 
     if condition.startswith("Baseline") and (
         (ablation["key"] == ["mlp", "model_noise"] and ablation_val != 0.0)

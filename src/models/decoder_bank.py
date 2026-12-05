@@ -15,7 +15,6 @@ def normalize_pid(participant) -> str:
     digits = "".join(ch for ch in s if ch.isdigit())
     if not digits:
         return s
-    # keys are NNN + condition (e.g. 010RW) — take leading participant id
     if len(digits) >= 3 and not s.isdigit():
         return digits[:3].zfill(3)
     return digits.zfill(3)

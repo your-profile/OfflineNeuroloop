@@ -9,14 +9,13 @@
 # Trial count (full grid):
 #   integrations × (sum of ablation vals) × seeds × granularities × conditions
 #   × domains × tasks
-# Example with all dimensions enabled below: 3 × 10 × 15 × 3 × 5 × 3 × 3 = 60,750 trials
-# Shards (domain × integration × ablation study): 27 manifests × ~2,250 trials each
+# Finetune-only RL sweeps with single_subject / ensemble decoders.
 
 base_config: configs/base.yaml
 
 paths:
   # ParticipantData = LabeledData + TaskData. New FilteredData CSVs come from
-  # OfflineNeuroloop/data/fNIRS/FilteredData after git pull (see trial._resolve_data_roots).
+  # OfflineNeuroloop/data/fNIRS/FilteredData after git pull (see trial.data_roots).
   # Override at runtime with: export DATA_PATH=/cluster/home/$USER/.../ParticipantData
   # Cluster clone is ``fNIRS2RL`` (no hyphens) — not the local Desktop ``fNIRS-2-RL`` name.
   data_path: "/cluster/home/jsanta07/fNIRS2RL/Experiment/ParticipantData"
@@ -25,9 +24,7 @@ paths:
   # results_path: "/cluster/home/mbrowe02/OfflineNeuroloop/"
 
 integrations:
-  - pretrain
   - finetune
-  - interleave
 
 seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
@@ -59,8 +56,8 @@ domains:
 
 # Each ablation block is a separate study (not crossed with the other).
 ablations:
-  - key: [mlp, model_noise]
-    vals: [0.0, 0.5, 1.0]
+  # - key: [mlp, model_noise]
+  #   vals: [0.0, 0.5, 1.0]
   - key: [neural, beta]
     vals: [0.5, 1.0, 5.0]
   - key: [experiment, finetune_threshold]
@@ -68,7 +65,7 @@ ablations:
 
 profiles:
   smoke:
-    integrations: [pretrain]
+    integrations: [finetune]
     seeds: [1]
     conditions: [Baseline-PER]
     granularities: [binary]
