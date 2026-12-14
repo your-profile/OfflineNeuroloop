@@ -211,7 +211,7 @@ def adjust_signal(
         optimal_neural_value = (optimal_neural_value - 0.5) * 2
 
         # adjust reward based on the optimal neural value
-        return float((reward + optimal_neural_value * means[0]) * beta)
+        return float(reward + optimal_neural_value * means[0] * beta)
 
     elif clf_probs is not None and not np.isscalar(clf_probs):
         probs = np.asarray(clf_probs, dtype=np.float64).ravel()
@@ -232,12 +232,12 @@ def adjust_signal(
                 # return weighted mean associated with the neural signal classification
                 idx = int(neural_signal)
                 idx = int(np.clip(idx, 0, k - 1))
-                return float((reward + means_array[idx]) * beta)
+                return float(reward + (means_array[idx] * beta))
 
     idx = int(neural_signal)
     means_array = np.asarray(means, dtype=np.float64).ravel()
     idx = int(np.clip(idx, 0, max(len(means_array) - 1, 0)))
-    return float((reward + means_array[idx]) * beta)
+    return float(reward + means_array[idx] * beta)
 
 
 def neuro_augment_transition(

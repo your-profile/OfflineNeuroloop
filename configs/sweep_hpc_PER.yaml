@@ -67,6 +67,15 @@ ablations:
     vals: [0.0]
 
 profiles:
+  condition_beta:
+    conditions: [Prioritization-PER, Q-Augmentation-PER, Reward Augmentation-PER, All-PER]
+    ablations:
+      - key: [neural, beta]
+        vals_by_condition:
+          Prioritization-PER: [5.0]
+          Q-Augmentation-PER: [5.0]
+          Reward Augmentation-PER: [1.0]
+          All-PER: [1.0]
   smoke:
     integrations: [pretrain]
     seeds: [1]

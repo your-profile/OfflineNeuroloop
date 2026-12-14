@@ -319,11 +319,15 @@ def iter_trial_specs(sweep: dict) -> list[dict]:
             for seed in seeds:
                 for granularity in granularities:
                     for condition in conditions:
+                        if "vals_by_condition" in ablation:
+                            vals = ablation["vals_by_condition"][condition]
+                        else:
+                            vals = ablation["vals"]
                         for domain_entry in domains:
                             tasks = expand_list(domain_entry.get("tasks", ["Pooled"]))
                             for domain_key, domain_config in _resolve_domain_entry(domain_entry):
                                 for task in tasks:
-                                    for val in ablation["vals"]:
+                                    for val in vals:
                                         trial_id += 1
                                         specs.append(
                                             {
