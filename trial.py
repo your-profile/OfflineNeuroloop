@@ -5,9 +5,7 @@ from __future__ import annotations
 import csv
 import os
 from pathlib import Path
-
 import pandas as pd
-
 import src.utils as utils
 from src.models.decoder_bank import SubjectDecoderBank, normalize_pid
 from src.models.model_training import ModelTrainer
@@ -16,7 +14,6 @@ from src.neural.preprocessing import DatasetProcessor
 from src.seed_utils import set_global_seed
 
 _REPO_ROOT = Path(__file__).resolve().parent
-
 
 def has_processed_csvs(folder: str) -> bool:
     """True if folder has ``{pid}_processed_{COND}.csv`` (reprocessed naming)."""
@@ -362,7 +359,14 @@ def run(
     processor = DatasetProcessor(verbose=verbose)
     from src.eval.settings import channel_setup
 
-    decoder_channels, decoder_pairs, ch_tag = channel_setup(cfg.get("experiment", {}))
+    decoder_type = str(cfg.get("mlp", {}).get("type", "lstm")).lower()
+    use_a7d_decoder = decoder_type in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60")
+    if use_a7d_decoder:
+        from src.models.a7d_decoder import DSI_CHANNELS, DSI_SUM_PAIRS
+
+        decoder_channels, decoder_pairs, ch_tag = list(DSI_CHANNELS), list(DSI_SUM_PAIRS), "dsi4"
+    else:
+        decoder_channels, decoder_pairs, ch_tag = channel_setup(cfg.get("experiment", {}))
     aligned_df, fnirs_channels = processor.align_streams(
         fnirs_df,
         task_df,
@@ -379,10 +383,17 @@ def run(
     shifted_df["episode"] = pd.to_numeric(shifted_df["episode"], errors="coerce").astype("Int64")
 
     decoder_mode = _normalize_decoder_mode(cfg["experiment"].get("decoder_mode", "single_subject"))
-    decoder_type = str(cfg.get("mlp", {}).get("type", "lstm")).lower()
     decoder_fraction = float(cfg.get("experiment", {}).get("decoder_episode_fraction", 0.45))
 
+    raw_auc_flag = cfg.get("neural", {}).get(
+        "use_auc_score", cfg.get("experiment", {}).get("use_auc_score", False)
+    )
+    if isinstance(raw_auc_flag, str):
+        use_auc_score = raw_auc_flag.strip().lower() in ("true", "1", "yes", "on")
+    else:
+        use_auc_score = bool(raw_auc_flag)
     min_holdout_f1 = float(cfg.get("experiment", {}).get("min_holdout_f1", 0.55))
+    min_holdout_auc = float(cfg.get("experiment", {}).get("min_holdout_auc", min_holdout_f1))
     soft_gate_cfg = dict(cfg.get("experiment", {}).get("soft_gate") or {})
     soft_gate_on = bool(soft_gate_cfg.get("enabled", False))
     soft_weight_path = soft_gate_cfg.get("weight_path")
@@ -442,6 +453,7 @@ def run(
     modelTrainer = ModelTrainer(cfg=mlp_cfg, seed=trial_seed, verbose=verbose)
     use_eval_decoder = decoder_type in ("lda", "shrinkage_lda", "ridge_lda", "ridge")
     use_lstm_decoder = decoder_type in ("lstm", "raw_lstm", "small_lstm")
+    screen_by_auc = bool(use_auc_score) and str(granularity).lower().startswith("b")
 
     models, reports = {}, {}
     screen_rows: list[dict] = []
@@ -475,7 +487,35 @@ def run(
         clf_i = None
         report_i = None
 
-        if use_lstm_decoder:
+        if use_a7d_decoder:
+            from src.models.a7d_decoder import train_subject_a7d_decoder
+
+            center_tau = mlp_cfg.get("center_tau_s", 60.0)
+            clf_i, report_i = train_subject_a7d_decoder(
+                pid,
+                condition_list,
+                filtered_dir,
+                labeled_dir,
+                task_df,
+                decoder_keys=_keys(grp),
+                agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+                feedback_keys=_keys(fb_grp) if soft_gate_on and len(fb_grp) else None,
+                granularity=granularity,
+                window_s=float(cfg["neural"]["window_size_s"]),
+                step_s=float(cfg["neural"].get("step_size_s", 1.0)),
+                embargo_s=float(mlp_cfg.get("embargo_s", 4.0)),
+                rate_hz=float(cfg["neural"]["fnirs_rate_hz"]),
+                temporal_shift=pid_shift,
+                channels=list(decoder_channels),
+                pool_other_conditions=bool(mlp_cfg.get("pool_other_conditions", True)),
+                target_weight=float(mlp_cfg.get("target_weight", 2.0)),
+                aux_weight=float(mlp_cfg.get("aux_weight", 1.0)),
+                center_tau_s=(float(center_tau) if center_tau is not None else None),
+                C=float(mlp_cfg.get("logreg_c", 0.1)),
+                seed=trial_seed,
+            )
+            label = "A7d"
+        elif use_lstm_decoder:
             from src.models.lstm_decoder import train_subject_lstm_decoder
 
             clf_i, report_i = train_subject_lstm_decoder(
@@ -583,24 +623,44 @@ def run(
         else:
             print(f"  fitted pid={pid} on {len(grp)} episodes (legacy features)")
 
-        if label != "legacy" and (f1 is None or f1 < min_holdout_f1):
-            print(f"  skip pid={pid}: holdout F1={f1} < min_holdout_f1={min_holdout_f1}")
-            screen_rows.append(
-                _screen_row(
-                    pid=pid,
-                    used=False,
-                    reason=f"holdout_f1 {f1} < {min_holdout_f1}",
-                    decoder_fraction=decoder_fraction,
-                    n_dec_eps=n_dec_eps,
-                    n_rl_eps=n_rl_eps,
-                    soft_weight=pid_soft_w,
-                    report=report_i,
-                    pid_shift=pid_shift,
-                    cfg=cfg,
-                    mlp_cfg=mlp_cfg,
+        if label != "legacy":
+            if screen_by_auc:
+                if auc is None or auc < min_holdout_auc:
+                    print(f"  skip pid={pid}: holdout AUC={auc} < min_holdout_auc={min_holdout_auc}")
+                    screen_rows.append(
+                        _screen_row(
+                            pid=pid,
+                            used=False,
+                            reason=f"holdout_auc {auc} < {min_holdout_auc}",
+                            decoder_fraction=decoder_fraction,
+                            n_dec_eps=n_dec_eps,
+                            n_rl_eps=n_rl_eps,
+                            soft_weight=pid_soft_w,
+                            report=report_i,
+                            pid_shift=pid_shift,
+                            cfg=cfg,
+                            mlp_cfg=mlp_cfg,
+                        )
+                    )
+                    continue
+            elif f1 is None or f1 < min_holdout_f1:
+                print(f"  skip pid={pid}: holdout F1={f1} < min_holdout_f1={min_holdout_f1}")
+                screen_rows.append(
+                    _screen_row(
+                        pid=pid,
+                        used=False,
+                        reason=f"holdout_f1 {f1} < {min_holdout_f1}",
+                        decoder_fraction=decoder_fraction,
+                        n_dec_eps=n_dec_eps,
+                        n_rl_eps=n_rl_eps,
+                        soft_weight=pid_soft_w,
+                        report=report_i,
+                        pid_shift=pid_shift,
+                        cfg=cfg,
+                        mlp_cfg=mlp_cfg,
+                    )
                 )
-            )
-            continue
+                continue
 
         models[pid] = clf_i
         reports[pid] = report_i
@@ -623,9 +683,12 @@ def run(
     screen_path = _save_decoder_screen(screen_rows, RESULTS_PATH, cfg)
     kept = [r for r in screen_rows if r.get("used")]
     skipped = [r for r in screen_rows if not r.get("used")]
+    gate_desc = (
+        f"min_holdout_auc={min_holdout_auc}" if screen_by_auc else f"min_holdout_f1={min_holdout_f1}"
+    )
     print(
         f"Decoder screen: kept {len(kept)} / {len(screen_rows)} "
-        f"(min_holdout_f1={min_holdout_f1}, decoder_fraction={decoder_fraction}) → {screen_path}"
+        f"({gate_desc}, use_auc_score={use_auc_score}, decoder_fraction={decoder_fraction}) → {screen_path}"
     )
     for r in kept:
         print(f"  keep {r['pid']} F1={r.get('holdout_f1')} AUC={r.get('holdout_auc')}")
@@ -636,7 +699,7 @@ def run(
         outcomes = (
             "\n".join(
                 f"  pid={r.get('pid')} used={r.get('used')} reason={r.get('reason')} "
-                f"F1={r.get('holdout_f1')}"
+                f"F1={r.get('holdout_f1')} AUC={r.get('holdout_auc')}"
                 for r in screen_rows
             )
             or "  (no decoder episodes — TaskData empty for this participant_list × condition)"
@@ -644,7 +707,7 @@ def run(
         raise RuntimeError(
             "No per-subject decoders passed the screen "
             f"(task={cfg['experiment'].get('task')} conditions={condition_list} "
-            f"decoder_fraction={decoder_fraction} min_holdout_f1={min_holdout_f1}).\n"
+            f"decoder_fraction={decoder_fraction} {gate_desc}).\n"
             f"Per-subject outcomes:\n{outcomes}\n"
             f"processed={filtered_dir} exists={Path(filtered_dir).is_dir()}; "
             f"labeled={labeled_dir} exists={Path(labeled_dir).is_dir()}."
@@ -701,6 +764,9 @@ def run(
     model_hyperparameters["experiment"]["decoder_mode"] = decoder_mode
     model_hyperparameters["experiment"]["decoder_episode_fraction"] = decoder_fraction
     model_hyperparameters["experiment"]["min_holdout_f1"] = min_holdout_f1
+    model_hyperparameters["experiment"]["min_holdout_auc"] = min_holdout_auc
+    model_hyperparameters["experiment"]["screen_metric"] = "auc" if screen_by_auc else "f1"
+    model_hyperparameters["neural"]["use_auc_score"] = use_auc_score
 
     task_df = task_df.copy()
     task_df["participantKey"] = task_df["participantKey"].astype(str)
@@ -743,6 +809,7 @@ def run(
         eval_update=cfg["experiment"]["eval_update"],
         decoder_fit_reports=decoder_fit_reports,
         model_hyperparameters=model_hyperparameters,
+        use_auc_score=use_auc_score,
     )
 
     if cfg["experiment"]["domain"][0].lower() in ("l", "f"):

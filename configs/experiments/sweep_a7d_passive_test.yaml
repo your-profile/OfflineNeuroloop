@@ -1,0 +1,54 @@
+# Test sweep for A7d decoder + AUC soft-probability vs. binary decision flag
+# Domains: Robot Passive (RW), Lunar Passive (LW), Flappy Passive (FW)
+#
+# Generate manifest:
+#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml \
+#       -o manifests/a7d_passive_test_PER.csv
+#
+# Quick 1-seed smoke profile:
+#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml \
+#       -p quick -o manifests/a7d_passive_quick_PER.csv
+
+base_config: configs/base.yaml
+
+paths:
+  data_path: "/cluster/home/jsanta07/fNIRS2RL/Experiment/ParticipantData"
+  results_path: "/cluster/home/jsanta07/OfflineNeuroloop"
+
+integrations:
+  - finetune
+
+seeds: [1, 2, 3]
+
+conditions:
+  - Baseline-PER
+  - Prioritization-PER
+  - Q-Augmentation-PER
+  - Reward Augmentation-PER
+  - All-PER
+
+granularities:
+  - binary
+
+domains:
+  - domain_config: configs/domains/robot_passive_a7d.yaml
+    domain_key: Robot_Passive
+    tasks: [Passive]
+  - domain_config: configs/domains/lunar_passive_a7d.yaml
+    domain_key: Lunar_Passive
+    tasks: [Passive]
+  - domain_config: configs/domains/flappy_passive_a7d.yaml
+    domain_key: Flappy_Passive
+    tasks: [Passive]
+
+# Compare continuous soft centered probability (True) vs. hard binary decision (False).
+# Baseline-PER is automatically deduplicated (runs once per seed/domain with False).
+ablations:
+  - key: [neural, use_auc_score]
+    vals: [True, False]
+
+profiles:
+  quick:
+    seeds: [1]
+  full_10seeds:
+    seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

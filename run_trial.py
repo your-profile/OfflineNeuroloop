@@ -40,6 +40,25 @@ def main() -> None:
     parser.add_argument("--n-episodes", type=int, help="Override rl.n_episodes for quick tests")
     parser.add_argument("--data-path", type=Path)
     parser.add_argument("--results-path", type=Path, default=REPO_ROOT)
+    parser.add_argument(
+        "--decoder-type",
+        type=str,
+        default=None,
+        help="Optional override for mlp.type (e.g. a7d, lda, lstm)",
+    )
+    parser.add_argument(
+        "--use-auc-score",
+        dest="use_auc_score",
+        action="store_true",
+        default=None,
+        help="Use continuous soft centered probability score u=2*P(opt)-1 in RL updates + AUC screening",
+    )
+    parser.add_argument(
+        "--binary-decision",
+        dest="use_auc_score",
+        action="store_false",
+        help="Use hard binary class decision in RL updates + F1 screening",
+    )
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument(
         "--skip-if-done",
@@ -105,6 +124,10 @@ def main() -> None:
         run_name = make_run_name(cfg)
         verbose = args.verbose or cfg["experiment"].get("verbose", False)
 
+    if args.decoder_type is not None:
+        cfg.setdefault("mlp", {})["type"] = args.decoder_type
+    if args.use_auc_score is not None:
+        cfg.setdefault("neural", {})["use_auc_score"] = bool(args.use_auc_score)
     if args.verbose:
         cfg["experiment"]["verbose"] = True
         verbose = True

@@ -125,7 +125,7 @@ def make_run_name(cfg: dict) -> str:
     e = cfg["experiment"]
     n = cfg["neural"]
     m = cfg["mlp"]
-    return (
+    base = (
         f"{e['domain']}__{e['task']}__{e['condition']}"
         f"__{e['integration_type']}"
         f"__{e['model_granularity']}"
@@ -134,6 +134,22 @@ def make_run_name(cfg: dict) -> str:
         f"__beta{n['beta']}"
         f"__ft{e.get('finetune_threshold', 0.0)}"
     )
+    if str(m.get("type", "")).lower() in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60") or "use_auc_score" in n:
+        mode = "auc" if _as_bool(n.get("use_auc_score", False)) else "bin"
+        base += f"__{m.get('type', 'lda')}__{mode}"
+    return base
+
+
+def _as_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off", ""):
+            return False
+    return bool(val)
 
 
 def apply_profile(sweep: dict, profile: str | None) -> dict:
@@ -244,6 +260,7 @@ def build_cfg(
     if condition.startswith("Baseline") and (
         (ablation["key"] == ["mlp", "model_noise"] and ablation_val != 0.0)
         or (ablation["key"] == ["neural", "temporal_shift"] and ablation_val != 0.0)
+        or (ablation["key"] == ["neural", "use_auc_score"] and _as_bool(ablation_val))
         # or (ablation["key"] == ["experiment", "finetune_threshold"] and ablation_val != 0.0)
     ):
         return None
@@ -419,7 +436,14 @@ def should_skip_spec(spec: dict) -> bool:
 def _parse_ablation_val(raw: Any) -> Any:
     if raw == "" or raw is None:
         return 0.0
+    if isinstance(raw, bool):
+        return raw
     if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
         try:
             return int(raw)
         except ValueError:

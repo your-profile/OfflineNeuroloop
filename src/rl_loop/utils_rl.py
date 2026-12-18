@@ -163,7 +163,9 @@ def _json_default(obj):
     return str(obj)
 
 
-def summarize_offline_decoder(ml, classes_truth, classes_pred, granularity, flags) -> dict:
+def summarize_offline_decoder(
+    ml, classes_truth, classes_pred, granularity, flags, y_scores=None
+) -> dict:
     """Print and return structured offline decoder metrics (empty if Baseline)."""
     if 0 in flags:
         return {}
@@ -172,7 +174,7 @@ def summarize_offline_decoder(ml, classes_truth, classes_pred, granularity, flag
     if len(yt) == 0 or len(yp) == 0:
         print("OFFLINE: no scoreable windows collected (n=0)")
         return {"n": 0, "error": "no samples", "granularity": str(granularity).lower()}
-    metrics = ml.score_predictions(yt, yp, granularity)
+    metrics = ml.score_predictions(yt, yp, granularity, y_scores=y_scores)
     report = ml.get_report(yt, yp, (str(granularity)[0].lower() != "c"))
     print("OFFLINE (eval-aligned windows only, n=%d):\n" % len(yt), report)
     if metrics.get("auc") is not None:
@@ -189,19 +191,45 @@ def summarize_offline_decoder(ml, classes_truth, classes_pred, granularity, flag
     return metrics
 
 
+def probs_to_auc_score(clf_probs) -> float | None:
+    """Convert class probabilities to signed continuous optimality score u in [-1, +1].
+
+    Label convention in OfflineNeuroloop: class 0 = optimal, last class = suboptimal.
+      - Binary [p0, p1]: u = 2 * p0 - 1 = tanh(-s_centered / 2) in [-1, +1].
+      - Ternary [p0, p1, p2]: u = p0 - p2 in [-1, +1].
+    """
+    if clf_probs is None or isinstance(clf_probs, str) or np.isscalar(clf_probs):
+        return None
+    probs = np.asarray(clf_probs, dtype=np.float64).ravel()
+    if probs.size < 2:
+        return None
+    p_sum = float(probs.sum())
+    if not np.isfinite(p_sum) or p_sum <= 0.0:
+        return None
+    probs = probs / p_sum
+    if probs.size == 2:
+        return float(np.clip(2.0 * probs[0] - 1.0, -1.0, 1.0))
+    return float(np.clip(probs[0] - probs[-1], -1.0, 1.0))
+
+
 def adjust_signal(
     reward: float,
     neural_signal: int | float,
     clf_probs=None,
     means: tuple[float, float, float] = (1.0, -0.1, -1.0),
     beta: float = 1.0,
+    use_auc_score: bool = False,
 ):
     """Adjust reward based on neural signal and classification probabilities.
 
-    Classification uses the predicted class only: ``P(ŷ) μ_ŷ``, not ``Σ_c P(c) μ_c``.
+    - Binary/discrete mode (``use_auc_score=False``): uses the predicted class
+      only: ``P(ŷ) μ_ŷ``, matching the original discrete update.
+    - AUC / soft-probability mode (``use_auc_score=True``): uses the continuous
+      signed optimality score ``u = 2*P(optimal) - 1 in [-1, +1]`` mapped
+      smoothly onto ``(means[0], means[-1])`` without a hard 0.0 threshold flip.
     """
 
-    # for continuous output
+    # for continuous regression output
     if isinstance(clf_probs, str):
         # Reverse error to mean optimality: 1 - error = optimality
         optimal_neural_value = (1 - neural_signal)
@@ -212,7 +240,18 @@ def adjust_signal(
         # adjust reward based on the optimal neural value
         return float(reward + optimal_neural_value * means[0] * beta)
 
-    elif clf_probs is not None and not np.isscalar(clf_probs):
+    # continuous soft centered probability ("AUC") mode
+    if use_auc_score:
+        means_array = np.asarray(means, dtype=np.float64).ravel()
+        if means_array.size == 0:
+            return float(reward)
+        u = float(np.clip(float(neural_signal), -1.0, 1.0))
+        mu_opt = float(means_array[0])
+        mu_sub = float(means_array[-1])
+        delta = (u * mu_opt) if u >= 0.0 else (abs(u) * mu_sub)
+        return float(reward + delta * beta)
+
+    if clf_probs is not None and not np.isscalar(clf_probs):
         probs = np.asarray(clf_probs, dtype=np.float64).ravel()
         means_array = np.asarray(means, dtype=np.float64).ravel()
 
@@ -255,6 +294,7 @@ def neuro_augment_transition(
     done=None,
     goal=None,
     buffer_type="PER",
+    use_auc_score: bool = False,
 ):
     """Apply reward / Q / priority flags; TD priority uses the final stored values.
 
@@ -265,11 +305,20 @@ def neuro_augment_transition(
     q_augmentation = 0.0
     if 1 in flags:
         reward = adjust_signal(
-            reward, neural_signal, clf_probs=clf_probs, means=means, beta=beta
+            reward,
+            neural_signal,
+            clf_probs=clf_probs,
+            means=means,
+            beta=beta,
+            use_auc_score=use_auc_score,
         )
     if 3 in flags:
         q_augmentation = adjust_signal(
-            0.0, neural_signal, clf_probs=clf_probs, beta=beta
+            0.0,
+            neural_signal,
+            clf_probs=clf_probs,
+            beta=beta,
+            use_auc_score=use_auc_score,
         )
 
     priority = td_priority(
@@ -290,23 +339,28 @@ def neuro_augment_transition(
             neural_signal,
             clf_probs=clf_probs,
             beta=beta,
+            use_auc_score=use_auc_score,
         )
         priority = abs(float(priority))
 
     return float(reward), float(priority), float(q_augmentation)
 
-def get_neural_signal(clf, features=None, participant=None, raw_window=None):
+def get_neural_signal(clf, features=None, participant=None, raw_window=None, timestamp=None):
     """Get neural signal and classification probabilities.
 
     Prefer ``raw_window`` [T, C] when ``clf`` is an eval-compatible
-    ``RobustWindowDecoder`` / ``SubjectDecoderBank`` so robust scaling +
-    features match the within-subject eval pipeline.
+    ``RobustWindowDecoder`` / ``A7dDecoder`` / ``SubjectDecoderBank`` so robust
+    scaling + features match the within-subject eval pipeline.
     """
     if participant is not None and hasattr(clf, "set_participant"):
         clf.set_participant(participant)
 
     if raw_window is not None:
         Xraw = np.asarray(raw_window, dtype=float)
+        if participant is not None and hasattr(clf, "predict_and_proba_raw_for"):
+            pred, probs = clf.predict_and_proba_raw_for(Xraw, participant, timestamp=timestamp)
+            prob0 = probs if isinstance(probs, str) else probs[0]
+            return pred[0], prob0
         if participant is not None and hasattr(clf, "predict_raw_for"):
             classification = clf.predict_raw_for(Xraw, participant)[0]
             try:
@@ -314,6 +368,10 @@ def get_neural_signal(clf, features=None, participant=None, raw_window=None):
             except Exception:
                 probs = "regression"
             return classification, probs
+        if hasattr(clf, "predict_and_proba_raw"):
+            pred, probs = clf.predict_and_proba_raw(Xraw, timestamp=timestamp)
+            prob0 = probs if isinstance(probs, str) else probs[0]
+            return pred[0], prob0
         if hasattr(clf, "predict_raw"):
             classification = clf.predict_raw(Xraw)[0]
             try:
@@ -355,12 +413,17 @@ def classify_fnirs_at_time(
     granularity: str = "binary",
     buffer=None,
     shift: float = 0.0,
+    use_auc_score: bool = False,
 ):
     """Eval-aligned classify with hemodynamic lag.
 
     For an event at ``timestamp``, features and pre-shifted labels are read from
     the window ending at ``timestamp + shift`` (brain at ``t`` ↔ label at
     ``t - shift``, matching ``build_windows`` / ``shift_labels_for_delay``).
+
+    When ``use_auc_score=True`` and probabilities are available, returns the
+    continuous signed optimality score ``u = 2*P(optimal) - 1 in [-1, +1]``
+    as ``neural_signal`` (and stores ``u`` in ``buffer.classifications``).
 
     Returns
     -------
@@ -371,7 +434,7 @@ def classify_fnirs_at_time(
     from src.eval.channels import CHANNELS_8
     from src.models.decoder_bank import normalize_pid
 
-    # Prefer channels the decoder was trained with (e.g. intensity-only / no DSphi).
+    # Prefer channels the decoder was trained with (e.g. intensity-only / 4 DSI).
     if fnirs_channels is not None:
         channels = list(fnirs_channels)
     elif hasattr(clf, "channels"):
@@ -403,8 +466,17 @@ def classify_fnirs_at_time(
         return 0.0, 0.0, None, False
 
     neural_signal, clf_probs = get_neural_signal(
-        features=None, clf=clf, participant=participant, raw_window=raw_window
+        features=None,
+        clf=clf,
+        participant=participant,
+        raw_window=raw_window,
+        timestamp=timestamp,
     )
+    if use_auc_score:
+        soft_u = probs_to_auc_score(clf_probs)
+        if soft_u is not None:
+            neural_signal = soft_u
+
     if buffer is not None and len(buffer.classifications):
         buffer.classifications[-1] = neural_signal
 

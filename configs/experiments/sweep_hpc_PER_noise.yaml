@@ -49,21 +49,6 @@ domains:
     domain_key: Robot
     tasks: [Passive]
 
-# Each ablation block is a separate study (not crossed with the other).
 ablations:
   - key: [mlp, model_noise]
     vals: [0.0, 0.5, 1.0]
-
-profiles:
-  smoke:
-    integrations: [finetune]
-    seeds: [1]
-    conditions: [Baseline-PER]
-    granularities: [binary]
-    domains:
-      - domain_config: configs/domains/flappy.yaml
-        domain_key: Flappy
-        tasks: [Passive]
-    ablations:
-      - key: [mlp, model_noise]
-        vals: [0.0]

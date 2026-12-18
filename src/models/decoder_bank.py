@@ -104,7 +104,64 @@ class SubjectDecoderBank:
             raise AttributeError("model has no predict_proba")
         return self.predict_proba(X)
 
-    def predict_raw_for(self, X_raw, participant):
+    def reset_streams(self) -> None:
+        """Reset streaming state (e.g. causal EMA) on any child decoders that support it."""
+        for m in self.models.values():
+            if hasattr(m, "reset_stream"):
+                m.reset_stream()
+
+    def predict_and_proba_raw_for(self, X_raw, participant, timestamp=None):
+        """Combined raw [T,C] prediction + probability (updates stateful decoders once)."""
+        model, _ = self._resolve(participant)
+        if model is None:
+            usable = [
+                (pid, m)
+                for pid, m in self.models.items()
+                if hasattr(m, "predict_and_proba_raw") or hasattr(m, "predict_raw")
+            ]
+            if not usable:
+                raise AttributeError("no models with raw prediction")
+            preds, probas, ws = [], [], []
+            for pid, m in usable:
+                w_i = self.soft_weight_for(pid)
+                if hasattr(m, "predict_and_proba_raw"):
+                    p_i, pr_i = m.predict_and_proba_raw(X_raw, timestamp=timestamp)
+                    preds.append(p_i[0])
+                    probas.append(pr_i[0])
+                else:
+                    preds.append(m.predict_raw(X_raw)[0])
+                    if hasattr(m, "predict_proba_raw"):
+                        try:
+                            probas.append(m.predict_proba_raw(X_raw)[0])
+                        except Exception:
+                            pass
+                ws.append(w_i)
+            w = np.asarray(ws, dtype=float)
+            w = w / w.sum() if w.sum() > 0 else np.ones_like(w) / len(w)
+            if self.granularity.startswith("c"):
+                return np.asarray([float(np.dot(w, preds))]), "regression"
+            if len(probas) == len(usable):
+                avg_proba = np.average(probas, axis=0, weights=w)
+                cls = self.classes_ if self.classes_ is not None else np.arange(len(avg_proba))
+                return np.asarray([cls[int(np.argmax(avg_proba))]]), np.asarray([avg_proba])
+            score: dict[int, float] = {}
+            for v, w_i in zip(preds, ws):
+                iv = int(v)
+                score[iv] = score.get(iv, 0.0) + float(w_i)
+            return np.asarray([max(score, key=score.get)]), "regression"
+
+        if hasattr(model, "predict_and_proba_raw"):
+            return model.predict_and_proba_raw(X_raw, timestamp=timestamp)
+        if hasattr(model, "predict_raw"):
+            pred = model.predict_raw(X_raw)
+            try:
+                proba = model.predict_proba_raw(X_raw)
+            except Exception:
+                proba = "regression"
+            return pred, proba
+        raise AttributeError("model has no predict_raw")
+
+    def predict_raw_for(self, X_raw, participant, timestamp=None):
         """Predict from raw [T,C] window when subject models expose predict_raw."""
         model, _ = self._resolve(participant)
         if model is None:
@@ -123,14 +180,19 @@ class SubjectDecoderBank:
             # weighted hard vote
             score: dict[int, float] = {}
             for pid, m in usable:
-                v = int(m.predict_raw(X_raw)[0])
+                if hasattr(m, "predict_and_proba_raw"):
+                    v = int(m.predict_raw(X_raw, timestamp=timestamp)[0])
+                else:
+                    v = int(m.predict_raw(X_raw)[0])
                 score[v] = score.get(v, 0.0) + self.soft_weight_for(pid)
             return np.asarray([max(score, key=score.get)])
+        if hasattr(model, "predict_and_proba_raw"):
+            return model.predict_raw(X_raw, timestamp=timestamp)
         if hasattr(model, "predict_raw"):
             return model.predict_raw(X_raw)
         raise AttributeError("model has no predict_raw")
 
-    def predict_proba_raw_for(self, X_raw, participant):
+    def predict_proba_raw_for(self, X_raw, participant, timestamp=None):
         model, _ = self._resolve(participant)
         if model is None:
             usable = [(pid, m) for pid, m in self.models.items() if hasattr(m, "predict_proba_raw")]
@@ -138,11 +200,16 @@ class SubjectDecoderBank:
                 raise AttributeError("no models with predict_proba_raw")
             probas, ws = [], []
             for pid, m in usable:
-                probas.append(m.predict_proba_raw(X_raw)[0])
+                if hasattr(m, "predict_and_proba_raw"):
+                    probas.append(m.predict_proba_raw(X_raw, timestamp=timestamp)[0])
+                else:
+                    probas.append(m.predict_proba_raw(X_raw)[0])
                 ws.append(self.soft_weight_for(pid))
             w = np.asarray(ws, dtype=float)
             w = w / w.sum() if w.sum() > 0 else np.ones_like(w) / len(w)
             return np.asarray([np.average(probas, axis=0, weights=w)])
+        if hasattr(model, "predict_and_proba_raw"):
+            return model.predict_proba_raw(X_raw, timestamp=timestamp)
         if hasattr(model, "predict_proba_raw"):
             return model.predict_proba_raw(X_raw)
         raise AttributeError("model has no predict_proba_raw")

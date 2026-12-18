@@ -27,18 +27,23 @@ class fNIRSBuffer:
 
         if self.curr_length < 0 or self.indices[self.curr_length] < x.name:
             self.timestamps.append(timestamp)
-            self.values.append(np.asarray(x[self.channels], dtype=float))
+            if isinstance(x, pd.Series):
+                avail = [c for c in self.channels if c in x.index]
+                vals = np.asarray(x[avail] if avail else x.to_numpy(), dtype=float)
+            else:
+                vals = np.asarray(x, dtype=float)
+            self.values.append(vals)
             self.indices.append(x.name)
             self.classifications.append(classification)
 
             if self.curr_length < self.max_len -1 :
                 self.curr_length += 1
 
-    def get_neural_credit(self, granularity, X: int = 1):
+    def get_neural_credit(self, granularity, X: int = 1, continuous_mode: bool = False):
         """
-        Looks at the last X classifications and uses majority voting to determine the classification.
-        Returns the majority class (float or int).
-        If there is a tie, returns the most recent one among the tied classes.
+        Looks at the last X classifications and aggregates them:
+          - continuous granularity or ``continuous_mode=True`` (AUC soft score): mean of last X floats.
+          - discrete/binary hard mode: majority voting over last X integer labels.
         """
         if len(self.classifications) < X:
             return 0.0
@@ -48,17 +53,17 @@ class fNIRSBuffer:
         if len(relevant_classes) == 0:
             return 0.0
 
-        if granularity[0] != "c":
-            classes, counts = np.unique(np.array(relevant_classes), return_counts=True)
-            max_count = classes[np.argmax(counts)]
+        if continuous_mode or granularity[0] == "c":
             if self.verbose:
-                print(f"Classes: {classes}, Counts: {counts}, Max Count: {max_count}")
-            return int(max_count)
-        else:
-            if self.verbose:
-                print(f"Relevant Classes: {relevant_classes}")
-                print(f"Mean of Relevant Classes: {np.mean(np.array(relevant_classes))}")
-            return np.mean(np.array(relevant_classes))
+                print(f"Relevant Scores: {relevant_classes}")
+                print(f"Mean of Relevant Scores: {np.mean(np.array(relevant_classes, dtype=float))}")
+            return float(np.mean(np.array(relevant_classes, dtype=float)))
+
+        classes, counts = np.unique(np.array(relevant_classes), return_counts=True)
+        max_count = classes[np.argmax(counts)]
+        if self.verbose:
+            print(f"Classes: {classes}, Counts: {counts}, Max Count: {max_count}")
+        return int(max_count)
 
     def clear(self) -> None:
         """Reset buffer (call at the start of each offline episode)."""

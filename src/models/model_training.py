@@ -69,10 +69,11 @@ class ModelTrainer:
             "MAE": float(np.mean(np.abs(y_test - y_pred))),
         }
 
-    def score_predictions(self, y_test, y_pred, granularity: str) -> dict:
+    def score_predictions(self, y_test, y_pred, granularity: str, y_scores=None) -> dict:
         """Structured offline decoder metrics for CSV / logging.
 
-        Classification (binary / ternary): accuracy, macro-F1, optional AUC,
+        Classification (binary / ternary): accuracy, macro-F1, optional AUC
+        (computed from continuous ``y_scores`` when supplied, else hard labels),
         plus full ``classification_report`` as a dict.
         Continuous: R2, MSE, MAE, Spearman rho.
         """
@@ -108,8 +109,14 @@ class ModelTrainer:
         )
         if g.startswith("b") and len(np.unique(yt_i)) > 1:
             try:
-                # Predictions are hard labels; AUC on {0,1} labels is still informative.
-                out["auc"] = float(roc_auc_score(yt_i, yp_i))
+                if y_scores is not None:
+                    ys = np.asarray(y_scores, dtype=float).ravel()
+                    if ys.size == yt_i.size and np.all(np.isfinite(ys)):
+                        out["auc"] = float(roc_auc_score(yt_i, ys))
+                    else:
+                        out["auc"] = float(roc_auc_score(yt_i, yp_i))
+                else:
+                    out["auc"] = float(roc_auc_score(yt_i, yp_i))
             except Exception as e:
                 out["auc"] = None
                 out["auc_error"] = str(e)

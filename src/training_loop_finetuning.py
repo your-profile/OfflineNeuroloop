@@ -53,6 +53,7 @@ def train(env:gymnasium.Env,
           save_agent = False,
           decoder_fit_reports=None,
           model_hyperparameters=None,
+          use_auc_score: bool = False,
     ):
 
     set_global_seed(seed)
@@ -61,12 +62,16 @@ def train(env:gymnasium.Env,
 
     # calculate window size + initialize buffer
     sample_period_s = 1.0 / fnirs_rate_hz
-    buffer = fNIRSBuffer(window_duration_s=window_duration_s, sample_period_s=sample_period_s)
+    buffer = fNIRSBuffer(
+        window_duration_s=window_duration_s,
+        sample_period_s=sample_period_s,
+        neural_channels=list(fnirs_channel_names),
+    )
     grouped = task_df.groupby(['participantKey', 'episode'])
     
     # Calculate total number of participant episodes
     total_participant_episodes = task_df.drop_duplicates(subset=["participantKey", "episode"]).shape[0]
-    print("Total Participant Episodes: ", total_participant_episodes, "Flags: ", flags)
+    print("Total Participant Episodes: ", total_participant_episodes, "Flags: ", flags, "use_auc_score: ", use_auc_score)
 
     # domain key
     domain_key = task_df["condition"].iloc[0][0]
@@ -76,9 +81,10 @@ def train(env:gymnasium.Env,
     if granularity[0] == "b": gr = 0
     if granularity[0] == "t": gr = 1
     if granularity[0] == "c": gr = 2
+    auc_mode = bool(use_auc_score) and (gr != 2)
 
     # rewards, timesteps, success rate, optimality predictions
-    all_total_rewards, all_episode_steps, all_episode_success, classes_truth, classes_pred = [],[],[],[],[]
+    all_total_rewards, all_episode_steps, all_episode_success, classes_truth, classes_pred, classes_scores = [],[],[],[],[],[]
     eval_success, combined_steps, combined_episodes = (0.0, 0, 0)
 
     # training progress bar
@@ -168,6 +174,10 @@ def train(env:gymnasium.Env,
 
     # OFFLINE DATASET PRE-TRAINING LOOP
     print(f"Offline dataset pre-training loop started")
+    if hasattr(clf, "reset_streams"):
+        clf.reset_streams()
+    elif hasattr(clf, "reset_stream"):
+        clf.reset_stream()
     for (participant, episode), episode_df in grouped:  
         total_reward = 0.0
         done = False
@@ -226,20 +236,29 @@ def train(env:gymnasium.Env,
                     granularity=granularity,
                     buffer=buffer,
                     shift=shift,
+                    use_auc_score=auc_mode,
                 )
 
                 if gr == 2:
                     clf_probs = "regression"
 
-                new_neural_signal = buffer.get_neural_credit(granularity=granularity, X=smoothing_window_size)
+                new_neural_signal = buffer.get_neural_credit(
+                    granularity=granularity,
+                    X=smoothing_window_size,
+                    continuous_mode=auc_mode,
+                )
 
                 if noise > 0.0:
-                    new_neural_signal = ml.noisy_output(clf, new_neural_signal, granularity, flip_rate=noise)
+                    if auc_mode:
+                        if ml._py_rng.random() < float(noise):
+                            new_neural_signal = -float(new_neural_signal)
+                    else:
+                        new_neural_signal = ml.noisy_output(clf, new_neural_signal, granularity, flip_rate=noise)
 
                 if verbose and (1 in flags or 2 in flags or 3 in flags):
                     print(
                         f"Neuro aug flags={flags} ep={episode} pid={participant} "
-                        f"signal={new_neural_signal} reward={reward}"
+                        f"signal={new_neural_signal} reward={reward} auc_mode={auc_mode}"
                     )
                 eff_beta = float(beta)
                 if hasattr(clf, "soft_weight_for"):
@@ -258,14 +277,26 @@ def train(env:gymnasium.Env,
                     next_state=next_state,
                     done=done,
                     buffer_type=buffer_type,
+                    use_auc_score=auc_mode,
                 )
 
                 # store sample optimality prediction and truth (eval-aligned windows only)
                 if scoreable and class_truth is not None:
-                    if smoothing_window_size > 1 or noise > 0.0:
-                        classes_pred.append(new_neural_signal)
+                    sig_eval = new_neural_signal if (smoothing_window_size > 1 or noise > 0.0) else neural_signal
+                    if auc_mode:
+                        # u = 2*P(opt) - 1 -> hard binary class: u < 0 => class 1 (suboptimal)
+                        classes_pred.append(int(float(sig_eval) < 0.0))
+                        classes_scores.append(float(0.5 * (1.0 - np.clip(float(sig_eval), -1.0, 1.0))))
                     else:
-                        classes_pred.append(neural_signal)
+                        classes_pred.append(sig_eval)
+                        if (
+                            gr == 0
+                            and clf_probs is not None
+                            and not isinstance(clf_probs, str)
+                            and not np.isscalar(clf_probs)
+                            and len(clf_probs) >= 2
+                        ):
+                            classes_scores.append(float(clf_probs[1]))
                     classes_truth.append(class_truth)
                 
             agent.remember(state, action, reward, next_state, done, priority = priority, q_augmentation = q_augmentation)
@@ -378,7 +409,12 @@ def train(env:gymnasium.Env,
 
     results = None
     offline_metrics = utils_rl.summarize_offline_decoder(
-        ml, classes_truth, classes_pred, granularity, flags
+        ml,
+        classes_truth,
+        classes_pred,
+        granularity,
+        flags,
+        y_scores=(classes_scores if len(classes_scores) == len(classes_truth) else None),
     )
 
     if save_results:
@@ -433,6 +469,7 @@ def train_robot(env:gymnasium.Env,
           save_agent = False,
           decoder_fit_reports=None,
           model_hyperparameters=None,
+          use_auc_score: bool = False,
     ):
     """
     Offline neuro + online Fetch (DDPG + HER) with the same experiment_list flags as ``train``
@@ -458,12 +495,16 @@ def train_robot(env:gymnasium.Env,
     
     # calculate window size + initialize buffer
     sample_period_s = 1.0 / fnirs_rate_hz
-    buffer = fNIRSBuffer(window_duration_s=window_duration_s, sample_period_s=sample_period_s)
+    buffer = fNIRSBuffer(
+        window_duration_s=window_duration_s,
+        sample_period_s=sample_period_s,
+        neural_channels=list(fnirs_channel_names),
+    )
     grouped = robot_df.groupby(["participantKey", "episode"])
 
     # Calculate total number of participant episodes
     total_participant_episodes = robot_df.drop_duplicates(subset=["participantKey", "episode"]).shape[0]
-    print("Total Participant Episodes: ", total_participant_episodes, "Flags: ", flags)
+    print("Total Participant Episodes: ", total_participant_episodes, "Flags: ", flags, "use_auc_score: ", use_auc_score)
 
     # check if robot dataframe is empty
     # if robot_df.empty:
@@ -477,10 +518,10 @@ def train_robot(env:gymnasium.Env,
     if granularity[0] == "b": gr = 0
     if granularity[0] == "t": gr = 1
     if granularity[0] == "c": gr = 2
-
+    auc_mode = bool(use_auc_score) and (gr != 2)
 
     # rewards, timesteps, success rate, optimality predictions
-    all_total_rewards, all_episode_steps, all_episode_success, classes_truth, classes_pred = [],[],[],[],[]
+    all_total_rewards, all_episode_steps, all_episode_success, classes_truth, classes_pred, classes_scores = [],[],[],[],[],[]
     eval_success, combined_steps, combined_episodes = (0.0, 0, 0)
 
     # training progress bar
@@ -584,6 +625,10 @@ def train_robot(env:gymnasium.Env,
     index_of_interest = online_episode
 
     # OFFLINE DATASET PRE-TRAINING LOOP
+    if hasattr(clf, "reset_streams"):
+        clf.reset_streams()
+    elif hasattr(clf, "reset_stream"):
+        clf.reset_stream()
     for (participant, episode), episode_df in grouped:
         total_reward = 0.0
         done = False
@@ -648,20 +693,29 @@ def train_robot(env:gymnasium.Env,
                     granularity=granularity,
                     buffer=buffer,
                     shift=shift,
+                    use_auc_score=auc_mode,
                 )
 
                 if gr == 2:
                     clf_probs = "regression"
 
-                new_neural_signal = buffer.get_neural_credit(granularity=granularity, X=smoothing_window_size)
+                new_neural_signal = buffer.get_neural_credit(
+                    granularity=granularity,
+                    X=smoothing_window_size,
+                    continuous_mode=auc_mode,
+                )
 
                 if noise > 0.0:
-                    new_neural_signal = ml.noisy_output(clf, new_neural_signal, granularity, flip_rate=noise)
+                    if auc_mode:
+                        if ml._py_rng.random() < float(noise):
+                            new_neural_signal = -float(new_neural_signal)
+                    else:
+                        new_neural_signal = ml.noisy_output(clf, new_neural_signal, granularity, flip_rate=noise)
 
                 if verbose and (1 in flags or 2 in flags or 3 in flags):
                     print(
                         f"Neuro aug flags={flags} ep={episode} pid={participant} "
-                        f"signal={new_neural_signal} reward={reward}"
+                        f"signal={new_neural_signal} reward={reward} auc_mode={auc_mode}"
                     )
                 eff_beta = float(beta)
                 if hasattr(clf, "soft_weight_for"):
@@ -680,14 +734,25 @@ def train_robot(env:gymnasium.Env,
                     next_state=next_state,
                     goal=desired_goal,
                     buffer_type=buffer_type,
+                    use_auc_score=auc_mode,
                 )
 
                 # store sample optimality prediction and truth (eval-aligned windows only)
                 if scoreable and class_truth is not None:
-                    if smoothing_window_size > 1 or noise > 0.0:
-                        classes_pred.append(new_neural_signal)
+                    sig_eval = new_neural_signal if (smoothing_window_size > 1 or noise > 0.0) else neural_signal
+                    if auc_mode:
+                        classes_pred.append(int(float(sig_eval) < 0.0))
+                        classes_scores.append(float(0.5 * (1.0 - np.clip(float(sig_eval), -1.0, 1.0))))
                     else:
-                        classes_pred.append(neural_signal)
+                        classes_pred.append(sig_eval)
+                        if (
+                            gr == 0
+                            and clf_probs is not None
+                            and not isinstance(clf_probs, str)
+                            and not np.isscalar(clf_probs)
+                            and len(clf_probs) >= 2
+                        ):
+                            classes_scores.append(float(clf_probs[1]))
                     classes_truth.append(class_truth)
 
             episode_dict["state"].append(state)
@@ -834,7 +899,12 @@ def train_robot(env:gymnasium.Env,
     results = None
 
     offline_metrics = utils_rl.summarize_offline_decoder(
-        ml, classes_truth, classes_pred, granularity, flags
+        ml,
+        classes_truth,
+        classes_pred,
+        granularity,
+        flags,
+        y_scores=(classes_scores if len(classes_scores) == len(classes_truth) else None),
     )
 
     if save_results:

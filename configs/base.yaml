@@ -1,5 +1,5 @@
 experiment: 
-  participant_list: [10, 11, 18, 19]
+  participant_list: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
   decoder_mode: single_subject            # single_subject | ensemble
   verbose: False
 
@@ -11,6 +11,7 @@ neural:
   sliding_window_size: 1
   beta: 1.0
   fnirs_rate_hz: 5.2
+  use_auc_score: False            # False = binary decision | True = soft centered probability u = 2*P(opt)-1
 
 mlp:
   type: lda
