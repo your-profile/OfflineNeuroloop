@@ -1,13 +1,10 @@
 # Test sweep for A7d decoder + AUC soft-probability vs. binary decision flag
 # Domains: Robot Passive (RW), Lunar Passive (LW), Flappy Passive (FW)
 #
-# Generate manifest:
-#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml \
-#       -o manifests/a7d_passive_test_PER.csv
-#
-# Quick 1-seed smoke profile:
-#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml \
-#       -p quick -o manifests/a7d_passive_quick_PER.csv
+# Generate per-domain 10-seed manifests (prefix matches submit_hpc.sh wall-time detection):
+#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml --filter-domain Robot_Passive  -o manifests/robot__passive_a7d_binary_PER.csv
+#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml --filter-domain Lunar_Passive  -o manifests/lunar__passive_a7d_binary_PER.csv
+#   python generate_manifest.py -s configs/experiments/sweep_a7d_passive_test.yaml --filter-domain Flappy_Passive -o manifests/flappy__passive_a7d_binary_PER.csv
 
 base_config: configs/base.yaml
 
@@ -18,7 +15,7 @@ paths:
 integrations:
   - finetune
 
-seeds: [1, 2, 3]
+seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 conditions:
   - Baseline-PER
