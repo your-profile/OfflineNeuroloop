@@ -38,11 +38,9 @@ domains:
     domain_key: Flappy_Passive
     tasks: [Passive]
 
-# Compare continuous soft centered probability (True) vs. hard binary decision (False).
-# Baseline-PER is automatically deduplicated (runs once per seed/domain with False).
 ablations:
-  - key: [neural, use_auc_score]
-    vals: [True, False]
+  - key: [neural, beta]
+    vals: [0.5, 1.0, 5.0]
 
 profiles:
   quick:
