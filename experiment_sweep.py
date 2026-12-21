@@ -2,6 +2,7 @@
 from __future__ import annotations
 import copy
 import csv
+import json
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -94,6 +95,16 @@ def set_nested(cfg: dict, keys: list[str], val: Any) -> None:
     node[keys[-1]] = val
 
 
+def apply_overrides(cfg: dict, raw: Any) -> dict:
+    """Merge sweep-level fixed overrides into a trial config."""
+    if cfg is None or raw in (None, ""):
+        return cfg
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    if not data:
+        return cfg
+    return deep_merge(cfg, data)
+
+
 def domain_yaml_path(domain_key: str) -> Path:
     return REPO_ROOT / "configs" / "domains" / f"{domain_key.lower()}.yaml"
 
@@ -134,6 +145,9 @@ def make_run_name(cfg: dict) -> str:
         f"__beta{n['beta']}"
         f"__ft{e.get('finetune_threshold', 0.0)}"
     )
+    per_beta = cfg.get("rl", {}).get("per_beta", None)
+    if per_beta not in (None, "") and float(per_beta) != 0.4:
+        base += f"__perb{float(per_beta)}"
     ub = e.get("upperbound", 0)
     ub_on = ub not in (None, False, 0, 0.0, "0", "false", "False")
     if str(m.get("type", "")).lower() in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60") or "use_auc_score" in n:
@@ -251,6 +265,8 @@ def build_cfg(
         )
         if "buffer_type" not in cfg["rl"] and "buffer_type" in domain_cfg.get("rl", {}):
             cfg["rl"]["buffer_type"] = domain_cfg["rl"]["buffer_type"]
+        if "per_beta" in domain_cfg.get("rl", {}):
+            cfg["rl"]["per_beta"] = domain_cfg["rl"]["per_beta"]
     else:
         cfg["experiment"].update(
             {
@@ -320,6 +336,8 @@ def iter_trial_specs(sweep: dict) -> list[dict]:
     granularities = sweep["granularities"]
     ablations = sweep.get("ablations", [{"key": ["experiment", "finetune_threshold"], "vals": [0.0]}])
     n_episodes_override = sweep.get("n_episodes_override")
+    overrides = sweep.get("overrides") or {}
+    overrides_json = json.dumps(overrides, sort_keys=True) if overrides else ""
 
     specs: list[dict] = []
     trial_id = 0
@@ -354,6 +372,7 @@ def iter_trial_specs(sweep: dict) -> list[dict]:
                                                 "n_episodes_override": n_episodes_override or "",
                                                 "data_path": data_path,
                                                 "results_path": results_path,
+                                                "overrides": overrides_json,
                                             }
                                         )
     return specs
@@ -472,7 +491,7 @@ def _optional_int(raw: Any) -> int | None:
 
 def cfg_from_spec(spec: dict) -> dict:
     ablation_key = spec["ablation_key"].split(".")
-    return build_cfg(
+    cfg = build_cfg(
         integration=spec["integration"],
         condition=spec["condition"],
         seed=int(spec["seed"]),
@@ -485,6 +504,7 @@ def cfg_from_spec(spec: dict) -> dict:
         domain_config=resolve_repo_path(spec["domain_config"]),
         n_episodes_override=_optional_int(spec.get("n_episodes_override")),
     )
+    return apply_overrides(cfg, spec.get("overrides"))
 
 
 def trial_results_filename(trial_id: int, integration: str) -> str:

@@ -52,7 +52,7 @@ def build_windows(
 
     binary: mean of labels in window; drop ambiguous; class = mean >= 0.5
     discrete: majority vote; drop if plurality < min_majority
-    continuous: mean of continuous_optimal in window
+    continuous: mean of canonical continuous error in window (0 = best)
 
     ``temporal_shift`` (seconds) accounts for hemodynamic lag: neural activity
     at time ``t`` is paired with the label from ``t - temporal_shift``. Window

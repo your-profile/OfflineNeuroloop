@@ -3,6 +3,7 @@ import numpy as np
 from typing import Tuple, List
 import statistics
 import scipy.stats
+from src.neural.continuous_labels import canonicalize_continuous_frame
 
 '''
 DatasetProcessor():
@@ -280,8 +281,10 @@ class DatasetProcessor:
         ``t - delay_s`` (``label_shifted[t] = label[t - delay]``).
         """
         df = aligned_df.copy()
-        # normalize continuous labels to be between 0 and 1
-        df[label_col_continuous] = (df[label_col_continuous] - df[label_col_continuous].min()) / (df[label_col_continuous].max() - df[label_col_continuous].min())
+        # Shared continuous meaning: error in [0, 1], 0 = best action quality.
+        df[label_col_continuous] = canonicalize_continuous_frame(
+            df, continuous_col=label_col_continuous, binary_col=label_col_binary
+        )
         
         dt = (df.index[1] - df.index[0]).total_seconds()
         shift_periods = int(round(float(delay_s) / dt))

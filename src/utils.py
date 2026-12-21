@@ -24,7 +24,8 @@ def get_expected_reward(domain: str):
     if domain[0].lower() == "l":
         return (5.0, -1.0, -5.0) 
     elif domain[0].lower() == "f":
-        return (1.0, 0.1, -1.0) 
+        # Class 0 optimal → later classes worse, matching Lunar / Robot.
+        return (1.0, -0.1, -1.0) 
     elif domain[0].lower() == "r":
         return (0.5, -0.5, -1.0) 
     else:
@@ -66,7 +67,7 @@ def load_pretrained_agent(agent: DQN | DDPG, filename:str,pretrained_success_rat
     return agent
 
 # Loads the agent architecture for each domain
-def load_agent(algorithm: str, buffer_type: str, filename:str, space=(11, 4), pretrained_success_rate: float = 0.0, seed: int | None = None, verbose: bool = False):
+def load_agent(algorithm: str, buffer_type: str, filename:str, space=(11, 4), pretrained_success_rate: float = 0.0, seed: int | None = None, verbose: bool = False, per_beta: float = 0.4):
     
     """ Loading DQN or DDPG agents for Lunar Lander, Flappy Bird, and Robot """
 
@@ -90,7 +91,8 @@ def load_agent(algorithm: str, buffer_type: str, filename:str, space=(11, 4), pr
                 buffer_type=buffer_type,
                 hidden_layer_size=hidden_layer_size,
                 seed=seed,
-                verbose=verbose
+                verbose=verbose,
+                per_beta=per_beta,
             )
         else: # Flappy Bird
             hidden_layer_size = 128
@@ -106,7 +108,8 @@ def load_agent(algorithm: str, buffer_type: str, filename:str, space=(11, 4), pr
                 buffer_type=buffer_type,
                 hidden_layer_size=hidden_layer_size,
                 seed=seed,
-                verbose=verbose
+                verbose=verbose,
+                per_beta=per_beta,
             )
 
         if verbose:

@@ -39,7 +39,7 @@ class DeepQNetwork(nn.Module):
 
 #DQN ALGORITHM
 class DQN():
-    def __init__(self, n_observations, n_actions, batch_size=64, lr=1e-4, gamma=0.99, mem_size=int(1e5), learn_step=5, tau=1e-3, hidden_layer_size=128, buffer_type = "ER", seed=None, verbose=False):
+    def __init__(self, n_observations, n_actions, batch_size=64, lr=1e-4, gamma=0.99, mem_size=int(1e5), learn_step=5, tau=1e-3, hidden_layer_size=128, buffer_type = "ER", seed=None, verbose=False, per_beta=0.4):
         self.n_observations = n_observations
         self.n_actions = n_actions
         self.batch_size = batch_size
@@ -49,6 +49,8 @@ class DQN():
         self.lr = lr
         self.hidden_layer_size = hidden_layer_size
         self.buffer_type = buffer_type
+        # PER importance-sampling exponent. 0.4 is the Schaul default; 0.0 turns IS off.
+        self.per_beta = 0.4 if per_beta is None else float(per_beta)
 
         if seed is not None:
             torch.manual_seed(int(seed))
@@ -60,7 +62,7 @@ class DQN():
         self.optimizer = optim.Adam(self.policy_net.parameters(), lr=lr)
 
         if buffer_type == "PER":
-            self.memory = PrioritizedReplayBuffer(n_actions, mem_size, batch_size)
+            self.memory = PrioritizedReplayBuffer(n_actions, mem_size, batch_size, beta=self.per_beta)
         else:
             self.memory = ReplayBuffer(n_actions, mem_size, batch_size)
 
@@ -68,7 +70,7 @@ class DQN():
         self.verbose = verbose
 
         if verbose:
-            print(f"Initialized DQN agent with buffer type: {buffer_type}")
+            print(f"Initialized DQN agent with buffer type: {buffer_type}, per_beta={self.per_beta}")
         
 
         self.counter = 0

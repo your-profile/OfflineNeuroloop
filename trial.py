@@ -417,6 +417,9 @@ def run(
     from src.training_loop_upperbound import train as train_upper, train_robot as train_robot_upper
 
     env = utils.load_domain(cfg["experiment"]["domain"], cfg["rl"]["steps"])
+    raw_per_beta = cfg.get("rl", {}).get("per_beta", 0.4)
+    per_beta = 0.4 if raw_per_beta in (None, "") else float(raw_per_beta)
+    cfg.setdefault("rl", {})["per_beta"] = per_beta
     agent = utils.load_agent(
         cfg["rl"]["algorithm"],
         cfg["rl"]["buffer_type"],
@@ -425,6 +428,7 @@ def run(
         pretrained_success_rate=cfg["experiment"]["pretrained_success_rate"],
         seed=trial_seed,
         verbose=verbose,
+        per_beta=per_beta,
     )
     means = utils.get_expected_reward(cfg["experiment"]["domain"].lower())
 
@@ -860,6 +864,11 @@ def run(
         "channel_tag": ch_tag,
         "mlp": dict(mlp_cfg),
         "neural": dict(cfg.get("neural", {})),
+        "rl": {
+            k: cfg.get("rl", {}).get(k)
+            for k in ("algorithm", "buffer_type", "per_beta", "n_episodes", "steps")
+            if k in cfg.get("rl", {}) or k == "per_beta"
+        },
         "experiment": {
             k: cfg["experiment"].get(k)
             for k in (

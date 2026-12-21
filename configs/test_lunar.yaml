@@ -45,6 +45,7 @@ rl:
   n_episodes: 1
   algorithm: "DQN"
   buffer_type: "PER"
+  per_beta: 0.4                   # PER IS exponent; 0.0 turns importance sampling off
   learning_rate_init: 0.001
   steps: 1000
   action_space: 4

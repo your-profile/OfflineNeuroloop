@@ -24,3 +24,4 @@ mlp:
 
 rl:
   algorithm: "DQN"
+  per_beta: 0.4                   # PER IS exponent; 0.0 turns importance sampling off

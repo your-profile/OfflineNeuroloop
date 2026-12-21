@@ -8,7 +8,7 @@ LABEL_COLS = {
     "binary": "binary_optimal",
     "ternary": "discrete_optimal",
     "discrete": "discrete_optimal",
-    "continuous": "continuous_optimal",
+    "continuous": "continuous_optimal",  # canonicalized to error in [0, 1] at load
 }
 
 TASK_MODE = {

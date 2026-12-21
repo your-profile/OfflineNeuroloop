@@ -10,6 +10,7 @@ import pandas as pd
 
 from .channels import CHANNELS_8
 from .settings import LABEL_COLS, normalize_granularity
+from src.neural.continuous_labels import to_canonical_continuous_error
 
 
 def pid_key(pid) -> str:
@@ -134,6 +135,13 @@ def load_aligned(
         Z = X
 
     y = pd.to_numeric(l[col], errors="coerce").to_numpy(float)
+    if g == "continuous":
+        y = to_canonical_continuous_error(
+            y,
+            actions=l["actions"].to_numpy() if "actions" in l.columns else None,
+            optimal_actions=l["optimal_actions"].to_numpy() if "optimal_actions" in l.columns else None,
+            binary=l["binary_optimal"].to_numpy() if "binary_optimal" in l.columns else None,
+        )
     ok = np.isfinite(y)
     y = y[ok]
     if g != "continuous":

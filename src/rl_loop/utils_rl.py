@@ -235,7 +235,7 @@ def adjust_signal(
         
     # for continuous regression output
     if isinstance(clf_probs, str):
-        # Reverse error to mean optimality: 1 - error = optimality
+        # Canonical continuous label is error in [0, 1]: 1 - error = optimality
         
 
         optimal_neural_value = (1 - neural_signal)
