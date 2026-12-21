@@ -134,9 +134,19 @@ def make_run_name(cfg: dict) -> str:
         f"__beta{n['beta']}"
         f"__ft{e.get('finetune_threshold', 0.0)}"
     )
+    ub = e.get("upperbound", 0)
+    ub_on = ub not in (None, False, 0, 0.0, "0", "false", "False")
     if str(m.get("type", "")).lower() in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60") or "use_auc_score" in n:
-        mode = "auc" if _as_bool(n.get("use_auc_score", False)) else "bin"
+        if ub_on:
+            mode = "label"
+        else:
+            mode = "auc" if _as_bool(n.get("use_auc_score", False)) else "bin"
         base += f"__{m.get('type', 'lda')}__{mode}"
+    if ub_on:
+        base += f"__ub{ub}"
+        use_yaml_steps = isinstance(ub, bool) or str(ub).strip().lower() in ("true", "yes", "on")
+        if use_yaml_steps and e.get("upperbound_steps") not in (None, ""):
+            base += f"_steps{e.get('upperbound_steps')}"
     return base
 
 

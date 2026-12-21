@@ -219,6 +219,7 @@ def adjust_signal(
     means: tuple[float, float, float] = (1.0, -0.1, -1.0),
     beta: float = 1.0,
     use_auc_score: bool = False,
+    use_upperbound: bool = None,
 ):
     """Adjust reward based on neural signal and classification probabilities.
 
@@ -228,10 +229,15 @@ def adjust_signal(
       signed optimality score ``u = 2*P(optimal) - 1 in [-1, +1]`` mapped
       smoothly onto ``(means[0], means[-1])`` without a hard 0.0 threshold flip.
     """
-
+    
+    if use_upperbound is not None:
+        neural_signal = use_upperbound
+        
     # for continuous regression output
     if isinstance(clf_probs, str):
         # Reverse error to mean optimality: 1 - error = optimality
+        
+
         optimal_neural_value = (1 - neural_signal)
 
         # shift distribution to be between -1 and 1
@@ -245,6 +251,7 @@ def adjust_signal(
         means_array = np.asarray(means, dtype=np.float64).ravel()
         if means_array.size == 0:
             return float(reward)
+        
         u = float(np.clip(float(neural_signal), -1.0, 1.0))
         mu_opt = float(means_array[0])
         mu_sub = float(means_array[-1])
@@ -345,7 +352,7 @@ def neuro_augment_transition(
 
     return float(reward), float(priority), float(q_augmentation)
 
-def get_neural_signal(clf, features=None, participant=None, raw_window=None, timestamp=None):
+def get_neural_signal(clf, features=None, use_upperbound=None, participant=None, raw_window=None, timestamp=None):
     """Get neural signal and classification probabilities.
 
     Prefer ``raw_window`` [T, C] when ``clf`` is an eval-compatible
@@ -354,6 +361,9 @@ def get_neural_signal(clf, features=None, participant=None, raw_window=None, tim
     """
     if participant is not None and hasattr(clf, "set_participant"):
         clf.set_participant(participant)
+    
+    if use_upperbound is not None:
+        return use_upperbound, 1.0
 
     if raw_window is not None:
         Xraw = np.asarray(raw_window, dtype=float)
@@ -414,6 +424,7 @@ def classify_fnirs_at_time(
     buffer=None,
     shift: float = 0.0,
     use_auc_score: bool = False,
+    use_label_signal: bool = False,
 ):
     """Eval-aligned classify with hemodynamic lag.
 
@@ -424,6 +435,9 @@ def classify_fnirs_at_time(
     When ``use_auc_score=True`` and probabilities are available, returns the
     continuous signed optimality score ``u = 2*P(optimal) - 1 in [-1, +1]``
     as ``neural_signal`` (and stores ``u`` in ``buffer.classifications``).
+
+    When ``use_label_signal=True``, skip the decoder and use the window label as
+    ``neural_signal`` (oracle / upper-bound training).
 
     Returns
     -------
@@ -446,6 +460,48 @@ def classify_fnirs_at_time(
         channels = list(CHANNELS_8)
 
     lag = float(shift)
+    y_true, valid = processor.get_window_label(
+        timestamp,
+        window_duration_s=window_duration_s,
+        granularity=granularity,
+        temporal_shift=lag,
+    )
+
+    if use_label_signal:
+        # Oracle path: labels are the classification. fNIRS is optional smoothing context.
+        if buffer is not None:
+            fnirs_sample = None
+            try:
+                fnirs_sample = processor.get_fnirs_sample(
+                    timestamp=timestamp, temporal_shift=lag, fnirs_channels=channels
+                )
+            except Exception:
+                fnirs_sample = None
+            if fnirs_sample is None:
+                import pandas as pd
+
+                next_idx = 0 if buffer.curr_length < 0 else int(buffer.indices[buffer.curr_length]) + 1
+                fnirs_sample = pd.Series(
+                    np.zeros(len(channels), dtype=float), index=list(channels), name=next_idx
+                )
+            buffer.add_sample(
+                timestamp=timestamp,
+                x=fnirs_sample,
+                classification=0.0 if y_true is None else y_true,
+            )
+        if y_true is None:
+            return 0.0, None, None, False
+        g = str(granularity).lower().strip()
+        if g.startswith("c"):
+            neural_signal = float(y_true)
+            clf_probs = "regression"
+        else:
+            neural_signal = int(round(float(y_true)))
+            clf_probs = None
+        if buffer is not None and len(buffer.classifications):
+            buffer.classifications[-1] = neural_signal
+        return neural_signal, clf_probs, y_true, bool(valid)
+
     raw_window = None
     if hasattr(processor, "get_fnirs_window"):
         raw_window = processor.get_fnirs_window(
@@ -480,12 +536,6 @@ def classify_fnirs_at_time(
     if buffer is not None and len(buffer.classifications):
         buffer.classifications[-1] = neural_signal
 
-    y_true, valid = processor.get_window_label(
-        timestamp,
-        window_duration_s=window_duration_s,
-        granularity=granularity,
-        temporal_shift=lag,
-    )
     return neural_signal, clf_probs, y_true, bool(valid)
 
 # Evaluates the agent on the Lunar nad Flappy environments

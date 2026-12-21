@@ -15,7 +15,7 @@ with open(REPO_ROOT / "configs/base.yaml") as f:
 
 # Ablations
 ABLATIONS = [
-    {"key": ["experiment", "finetune_threshold"], "vals": [0.0, 0.2, 0.5, 0.7]},
+    {"key": ["experiment", "upperbound"], "vals": [1000, 5000, 10000, 20000]},
     {"key": ["mlp", "model_noise"], "vals": [0.0, 0.5, 1.0]},
     {"key": ["neural", "beta"], "vals": [0.5, 1.0, 5.0]},
 ]

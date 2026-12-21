@@ -15,6 +15,93 @@ from src.seed_utils import set_global_seed
 
 _REPO_ROOT = Path(__file__).resolve().parent
 
+
+def _count_offline_train_steps(task_df: pd.DataFrame, domain: str) -> int:
+    """Count offline transitions the finetune loops actually consume."""
+    if task_df is None or len(task_df) == 0:
+        return 0
+    domain_key = str(domain)[0].upper()
+    n_steps = 0
+    for _, episode_df in task_df.groupby(["participantKey", "episode"]):
+        n = len(episode_df)
+        n_steps += max(n - 1, 0) if domain_key in ("F", "L") else n
+    return n_steps
+
+
+def _resolve_upperbound(cfg: dict, task_df: pd.DataFrame) -> tuple[bool, int]:
+    """Return (enabled, step_budget) for oracle-label pretraining.
+
+    ``experiment.upperbound`` may be:
+      - missing / False / 0: disabled
+      - True: use ``upperbound_steps`` if set, else all available offline steps
+      - number >= 1: absolute labeled-step / trajectory cap
+    """
+    exp = cfg.get("experiment", {})
+    raw = exp.get("upperbound", 0)
+    steps_cfg = exp.get("upperbound_steps")
+
+    enabled = False
+    step_from_flag = None
+
+    if isinstance(raw, bool):
+        enabled = raw
+    else:
+        if isinstance(raw, str):
+            token = raw.strip().lower()
+            if token in ("true", "yes", "on"):
+                raw = True
+                enabled = True
+            elif token in ("false", "no", "off", ""):
+                raw = 0
+        if not enabled:
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                val = 0.0
+            if val >= 1.0:
+                enabled = True
+                step_from_flag = int(val)
+
+    if not enabled:
+        return False, 0
+
+    available = _count_offline_train_steps(task_df, exp.get("domain", ""))
+    if step_from_flag is not None:
+        budget = step_from_flag
+    elif steps_cfg not in (None, ""):
+        budget = int(steps_cfg)
+    else:
+        budget = available
+    if available > 0:
+        budget = min(int(budget), available)
+    return True, max(int(budget), 0)
+
+
+def _upperbound_enabled(cfg: dict) -> bool:
+    """True when ``experiment.upperbound`` requests oracle-label pretraining."""
+    enabled, _ = _resolve_upperbound(cfg, pd.DataFrame())
+    return enabled
+
+
+class LabelOracleBank:
+    """Stand-in decoder bank for upper-bound trials that read window labels."""
+
+    def __init__(self, pids):
+        self.models = {normalize_pid(p): None for p in pids}
+
+    def reset_streams(self) -> None:
+        return None
+
+    def reset_stream(self) -> None:
+        return None
+
+    def soft_weight_for(self, participant=None) -> float:
+        return 1.0
+
+    def __repr__(self) -> str:
+        return f"LabelOracleBank(n={len(self.models)})"
+
+
 def has_processed_csvs(folder: str) -> bool:
     """True if folder has ``{pid}_processed_{COND}.csv`` (reprocessed naming)."""
     if not os.path.isdir(folder):
@@ -327,6 +414,7 @@ def run(
         raise ValueError(f"Only finetune is supported (got integration_type={integration!r})")
     print("Finetune")
     from src.training_loop_finetuning import train, train_robot
+    from src.training_loop_upperbound import train as train_upper, train_robot as train_robot_upper
 
     env = utils.load_domain(cfg["experiment"]["domain"], cfg["rl"]["steps"])
     agent = utils.load_agent(
@@ -392,10 +480,15 @@ def run(
         use_auc_score = raw_auc_flag.strip().lower() in ("true", "1", "yes", "on")
     else:
         use_auc_score = bool(raw_auc_flag)
+    oracle_labels = _upperbound_enabled(cfg)
+    if oracle_labels:
+        use_auc_score = False
+        cfg.setdefault("neural", {})["use_auc_score"] = False
+        print("Upperbound: window labels are the neural classification; decoder fit/screen skipped")
     min_holdout_f1 = float(cfg.get("experiment", {}).get("min_holdout_f1", 0.55))
     min_holdout_auc = float(cfg.get("experiment", {}).get("min_holdout_auc", min_holdout_f1))
     soft_gate_cfg = dict(cfg.get("experiment", {}).get("soft_gate") or {})
-    soft_gate_on = bool(soft_gate_cfg.get("enabled", False))
+    soft_gate_on = bool(soft_gate_cfg.get("enabled", False)) and not oracle_labels
     soft_weight_path = soft_gate_cfg.get("weight_path")
     min_soft_weight = float(soft_gate_cfg.get("min_soft_weight", 0.0))
     soft_weights: dict[str, float] = {}
@@ -433,14 +526,18 @@ def run(
 
     agent_keys = _keys(agent_eps) if feedback_keys is None else _keys(gate_eps)
     rl_keys = feedback_keys if feedback_keys is not None else agent_keys
-
-    print(
-        f"Decoder mode={decoder_mode} type={decoder_type} | "
-        f"{len(decoder_eps)} decoder episodes / "
-        f"{len(agent_eps) if feedback_keys is None else len(gate_eps)} "
-        f"{'gate' if feedback_keys is not None else 'RL holdout'} episodes "
-        f"({decoder_fraction:.0%} decoder)"
-        + (f" | RL feedback eps={len(agent_eps)}" if feedback_keys is not None else ""))
+    if oracle_labels:
+        # Data-amount upper bound uses every loaded participant episode.
+        rl_keys = _keys(episode_ids)
+        print(f"Upperbound offline pool: {len(episode_ids)} participant episodes")
+    else:
+        print(
+            f"Decoder mode={decoder_mode} type={decoder_type} | "
+            f"{len(decoder_eps)} decoder episodes / "
+            f"{len(agent_eps) if feedback_keys is None else len(gate_eps)} "
+            f"{'gate' if feedback_keys is not None else 'RL holdout'} episodes "
+            f"({decoder_fraction:.0%} decoder)"
+            + (f" | RL feedback eps={len(agent_eps)}" if feedback_keys is not None else ""))
 
     mlp_cfg = dict(cfg.get("mlp", {}))
     mlp_cfg.setdefault("window_s", cfg["neural"]["window_size_s"])
@@ -458,7 +555,27 @@ def run(
     models, reports = {}, {}
     screen_rows: list[dict] = []
 
-    for pid, grp in decoder_eps.groupby("pid", sort=True):
+    if oracle_labels:
+        oracle_pids = sorted({normalize_pid(p) for p in episode_ids["pid"]})
+        classifier = LabelOracleBank(oracle_pids)
+        for pid in oracle_pids:
+            n_eps = int((episode_ids["pid"] == pid).sum())
+            screen_rows.append(
+                _screen_row(
+                    pid=pid,
+                    used=True,
+                    reason="upperbound_label_oracle",
+                    decoder_fraction=0.0,
+                    n_dec_eps=0,
+                    n_rl_eps=n_eps,
+                    cfg=cfg,
+                    mlp_cfg=mlp_cfg,
+                )
+            )
+        models = dict(classifier.models)
+
+    decoder_groups = [] if oracle_labels else decoder_eps.groupby("pid", sort=True)
+    for pid, grp in decoder_groups:
         gate_grp = gate_eps[gate_eps["pid"] == pid] if soft_gate_on else agent_eps[agent_eps["pid"] == pid]
         fb_grp = agent_eps[agent_eps["pid"] == pid] if soft_gate_on else agent_eps.iloc[0:0]
         agent_grp = gate_grp if soft_gate_on else agent_eps[agent_eps["pid"] == pid]
@@ -713,24 +830,28 @@ def run(
             f"labeled={labeled_dir} exists={Path(labeled_dir).is_dir()}."
         )
 
-    bank_weights = {
-        normalize_pid(pid): soft_weights[normalize_pid(pid)]
-        for pid in models
-        if normalize_pid(pid) in soft_weights
-    }
-    classifier = SubjectDecoderBank(
-        models,
-        mode=decoder_mode,
-        granularity=granularity,
-        reports=reports,
-        soft_weights=bank_weights or None,
-    )
-    print(f"Decoder bank: {classifier}")
-    if bank_weights:
-        print(f"Soft weights in bank: { {k: round(v, 3) for k, v in sorted(bank_weights.items())} }")
-    for pid, rep in reports.items():
-        print(f"--- pid {pid} ---\n{rep}")
-    decoder_fit_reports = {str(k): v for k, v in reports.items()}
+    if oracle_labels:
+        decoder_fit_reports = {}
+        print(f"Decoder bank: {classifier}")
+    else:
+        bank_weights = {
+            normalize_pid(pid): soft_weights[normalize_pid(pid)]
+            for pid in models
+            if normalize_pid(pid) in soft_weights
+        }
+        classifier = SubjectDecoderBank(
+            models,
+            mode=decoder_mode,
+            granularity=granularity,
+            reports=reports,
+            soft_weights=bank_weights or None,
+        )
+        print(f"Decoder bank: {classifier}")
+        if bank_weights:
+            print(f"Soft weights in bank: { {k: round(v, 3) for k, v in sorted(bank_weights.items())} }")
+        for pid, rep in reports.items():
+            print(f"--- pid {pid} ---\n{rep}")
+        decoder_fit_reports = {str(k): v for k, v in reports.items()}
 
     model_hyperparameters = {
         "decoder_mode": decoder_mode,
@@ -754,6 +875,8 @@ def run(
                 "min_holdout_f1",
                 "finetune_threshold",
                 "random_state",
+                "upperbound",
+                "upperbound_steps",
             )
             if k in cfg.get("experiment", {}) or k == "decoder_mode"
         },
@@ -812,8 +935,23 @@ def run(
         use_auc_score=use_auc_score,
     )
 
-    if cfg["experiment"]["domain"][0].lower() in ("l", "f"):
+    upperbound_on, upperbound_steps = _resolve_upperbound(cfg, task_df)
+    if upperbound_on:
+        print(
+            f"Upperbound oracle pretraining: {upperbound_steps} labeled steps, "
+            "then online post-training"
+        )
+        train_kwargs["upperbound_steps"] = upperbound_steps
+        train_kwargs["use_auc_score"] = False
+        cfg.setdefault("experiment", {})["upperbound_steps"] = upperbound_steps
+        cfg.setdefault("neural", {})["use_auc_score"] = False
+
+    if cfg["experiment"]["domain"][0].lower() in ("l", "f") and upperbound_on:
+        results_dictionary = train_upper(**train_kwargs, success_save_threshold=0.0)
+    elif cfg["experiment"]["domain"][0].lower() in ("l", "f"):
         results_dictionary = train(**train_kwargs, success_save_threshold=0.0)
+    elif upperbound_on:
+        results_dictionary = train_robot_upper(**train_kwargs, success_save_threshold=0.0)
     else:
         results_dictionary = train_robot(**train_kwargs, success_save_threshold=0.5)
 

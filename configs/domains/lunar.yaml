@@ -13,6 +13,7 @@ experiment:
   decoder_episode_fraction: 0.65
   min_holdout_f1: 0.0                     # gate F1 floor for the experiment
   min_holdout_auc: 0.55                   # AUC mode ROC-AUC screen (6/14 pass on RW)
+  upperbound: 0                           # 0=off; True=use upperbound_steps; >=1 = absolute labeled-step cap
 
 neural:
   smoothing_window_size: 1

@@ -9,10 +9,11 @@ experiment:
   finetune_threshold: 0.0                # Where in training the data begins to be used: ALWAYS 0.0
   verbose: False                         # verbose 
   eval_update: 10000                     # eval update for collecting metrics
-
   mlp_episode_fraction: 0.45             # mlp episode fraction for the experiment
   decoder_episode_fraction: 0.45         # decoder episode fraction for the experiment
   min_holdout_f1: 0.0                     # gate F1 floor for the experiment
+  min_holdout_auc: 0.55      
+  upperbound: 0                           # 0=off; True=use upperbound_steps; >=1 = absolute labeled-step cap
 
 neural:
   smoothing_window_size: 1
@@ -21,6 +22,7 @@ neural:
   step_size_s: 1.0
   beta: 1.0
   fnirs_rate_hz: 5.2
+  use_auc_score: True                     # ablated in sweep (True vs False)
 
 mlp:
   type: lstm
