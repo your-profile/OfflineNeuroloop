@@ -11,7 +11,8 @@ experiment:
   verbose: False
   mlp_episode_fraction: 0.55  # time-ordered; early episodes train the LDA
   decoder_episode_fraction: 0.55
-  min_holdout_f1: 0.0        # drop subjects below this holdout macro-F1
+  min_holdout_f1: 0.0                     # gate F1 floor for the experiment
+  min_holdout_auc: 0.55                   # AUC mode ROC-AUC screen (6/14 pass on RW)
 
 neural:
   smoothing_window_size: 1
@@ -20,6 +21,7 @@ neural:
   step_size_s: 0.5               
   beta: 1.0
   fnirs_rate_hz: 5.2
+  use_auc_score: True                     # ablated in sweep (True vs False)
 
 mlp:
   type: lda                       # lda (eval default) | mlp
