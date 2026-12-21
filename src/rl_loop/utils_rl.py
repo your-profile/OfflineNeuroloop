@@ -356,7 +356,7 @@ def get_neural_signal(clf, features=None, use_upperbound=None, participant=None,
     """Get neural signal and classification probabilities.
 
     Prefer ``raw_window`` [T, C] when ``clf`` is an eval-compatible
-    ``RobustWindowDecoder`` / ``A7dDecoder`` / ``SubjectDecoderBank`` so robust
+    ``RobustWindowDecoder`` / ``SubjectDecoderBank`` so robust
     scaling + features match the within-subject eval pipeline.
     """
     if participant is not None and hasattr(clf, "set_participant"):

@@ -106,23 +106,37 @@ def build_raw_sequences(
     step_s: float,
     rate: float,
     temporal_shift: float = 0.0,
+    granularity: str = "binary",
     ambig_lo: float = 0.25,
     ambig_hi: float = 0.75,
+    min_majority: float = 0.5,
     min_windows: int = 20,
     min_per_class: int = 8,
 ):
+    g = normalize_granularity(granularity)
+    if g == "continuous":
+        raise ValueError("RawLSTMDecoder supports binary or discrete/ternary granularity.")
     w = int(round(window_s * rate))
     st = max(int(round(step_s * rate)), 1)
     shift = float(temporal_shift)
     yi = _map_labels(ts - shift, tl, y, continuous=False)
+    n = min(len(Z), len(ts), len(yi))
     X, L, T = [], [], []
-    for s0 in range(0, len(Z) - w + 1, st):
+    for s0 in range(0, n - w + 1, st):
         labs = yi[s0 : s0 + w]
-        m = float(labs.mean())
-        if ambig_lo < m < ambig_hi:
-            continue
+        if g == "discrete":
+            vals, counts = np.unique(np.round(labs).astype(int), return_counts=True)
+            maj = int(vals[np.argmax(counts)])
+            if counts.max() / len(labs) < min_majority:
+                continue
+            lab = maj
+        else:
+            m = float(labs.mean())
+            if ambig_lo < m < ambig_hi:
+                continue
+            lab = int(m >= 0.5)
         X.append(np.ascontiguousarray(Z[s0 : s0 + w], dtype=np.float32))
-        L.append(int(m >= 0.5))
+        L.append(lab)
         T.append(float(ts[s0]) - shift)
     if len(X) < min_windows:
         return None
@@ -149,9 +163,11 @@ def _prepare_raw_arrays(
     rate_hz: float = 5.2,
     temporal_shift: float = 0.0,
     channels: list[str] | None = None,
+    granularity: str = "binary",
 ):
     channels = channels or list(CHANNELS_8)
     pid = normalize_pid(pid)
+    g = normalize_granularity(granularity)
     gap = float(window_s) + float(embargo_s)
     spans = _episode_spans(task_df, pid)
     if not spans:
@@ -165,7 +181,7 @@ def _prepare_raw_arrays(
             processed_dir,
             labeled_dir,
             channels=channels,
-            granularity="binary",
+            granularity=g,
             robust_scale=True,
             return_reason=True,
         )
@@ -173,7 +189,15 @@ def _prepare_raw_arrays(
             continue
         ts, Z, tl, y = raw
         built = build_raw_sequences(
-            ts, Z, tl, y, window_s=window_s, step_s=step_s, rate=rate_hz, temporal_shift=temporal_shift
+            ts,
+            Z,
+            tl,
+            y,
+            window_s=window_s,
+            step_s=step_s,
+            rate=rate_hz,
+            temporal_shift=temporal_shift,
+            granularity=g,
         )
         if built is None:
             continue
@@ -256,11 +280,12 @@ def _fit_lstm(
 ) -> SmallLSTM:
     device = device or torch.device("cpu")
     torch.manual_seed(seed)
-    model = SmallLSTM(n_ch=X.shape[-1], hidden=hidden).to(device)
+    n_classes = int(max(2, int(np.max(y)) + 1))
+    model = SmallLSTM(n_ch=X.shape[-1], hidden=hidden, n_classes=n_classes).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
-    counts = np.bincount(y[tr_idx].astype(int), minlength=2).astype(float)
+    counts = np.bincount(y[tr_idx].astype(int), minlength=n_classes).astype(float)
     counts[counts == 0] = 1.0
-    w = torch.tensor(counts.sum() / (2.0 * counts), dtype=torch.float32, device=device)
+    w = torch.tensor(counts.sum() / (float(n_classes) * counts), dtype=torch.float32, device=device)
     crit = nn.CrossEntropyLoss(weight=w)
 
     Xtr = torch.tensor(X[tr_idx], dtype=torch.float32, device=device)
@@ -320,10 +345,14 @@ def _score_raw(model: SmallLSTM, X, y, mask, T, device) -> dict[str, Any]:
     with torch.no_grad():
         logits = model(torch.tensor(X[idx], dtype=torch.float32, device=device))
         pred = logits.argmax(1).cpu().numpy()
-        proba = torch.softmax(logits, dim=1).cpu().numpy()[:, 1]
-    out["metric"] = float(f1_score(y[idx].astype(int), pred, average="macro", zero_division=0))
+        proba = torch.softmax(logits, dim=1).cpu().numpy()
+    y_true = y[idx].astype(int)
+    out["metric"] = float(f1_score(y_true, pred, average="macro", zero_division=0))
     try:
-        out["auc"] = float(roc_auc_score(y[idx].astype(int), proba))
+        if proba.shape[1] == 2:
+            out["auc"] = float(roc_auc_score(y_true, proba[:, 1]))
+        else:
+            out["auc"] = float(roc_auc_score(y_true, proba, multi_class="ovr", average="macro"))
     except Exception:
         out["auc"] = None
     out["metric_name"] = "macroF1"
@@ -352,8 +381,8 @@ def train_subject_lstm_decoder(
 ) -> tuple[RawLSTMDecoder | None, dict]:
     """Fit one subject LSTM on raw windows; score selection (and optional feedback)."""
     g = normalize_granularity(granularity)
-    if g != "binary":
-        return None, {"error": "RawLSTMDecoder currently supports binary only"}
+    if g == "continuous":
+        return None, {"error": "RawLSTMDecoder supports binary or discrete/ternary only"}
     channels = channels or list(CHANNELS_8)
     if embargo_s is None:
         embargo_s = float(temporal_shift)
@@ -373,6 +402,7 @@ def train_subject_lstm_decoder(
         rate_hz=rate_hz,
         temporal_shift=temporal_shift,
         channels=channels,
+        granularity=g,
     )
     if arrays is None:
         return None, err
@@ -418,6 +448,6 @@ def train_subject_lstm_decoder(
         holdout_metric=report.get("holdout_metric"),
         n_train=int(tr.sum()),
         n_holdout=int(is_sel.sum()),
-        classes_=np.asarray([0, 1]),
+        classes_=np.arange(int(max(2, int(np.max(y)) + 1))),
     )
     return dec, report

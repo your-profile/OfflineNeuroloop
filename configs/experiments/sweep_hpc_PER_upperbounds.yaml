@@ -4,6 +4,7 @@
 # Trial count (full grid):
 #   seeds × conditions × granularities × domains
 # Finetune-only RL sweeps with single_subject / ensemble decoders.
+# Importance sampling is off: rl.per_beta = 0.0. Prioritized sampling stays on.
 
 base_config: configs/base.yaml
 
@@ -43,6 +44,10 @@ domains:
   - domain_config: configs/domains/robot_active.yaml
     domain_key: Robot_Active
     tasks: [Active]
+
+overrides:
+  rl:
+    per_beta: 0.0
 
 # Each ablation block is a separate study (not crossed with the other).
 ablations:

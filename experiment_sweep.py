@@ -150,7 +150,7 @@ def make_run_name(cfg: dict) -> str:
         base += f"__perb{float(per_beta)}"
     ub = e.get("upperbound", 0)
     ub_on = ub not in (None, False, 0, 0.0, "0", "false", "False")
-    if str(m.get("type", "")).lower() in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60") or "use_auc_score" in n:
+    if "use_auc_score" in n:
         if ub_on:
             mode = "label"
         else:

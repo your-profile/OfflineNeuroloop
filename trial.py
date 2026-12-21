@@ -452,13 +452,7 @@ def run(
     from src.eval.settings import channel_setup
 
     decoder_type = str(cfg.get("mlp", {}).get("type", "lstm")).lower()
-    use_a7d_decoder = decoder_type in ("a7d", "a7d_logreg", "pool_logreg_c60", "logreg_c60")
-    if use_a7d_decoder:
-        from src.models.a7d_decoder import DSI_CHANNELS, DSI_SUM_PAIRS
-
-        decoder_channels, decoder_pairs, ch_tag = list(DSI_CHANNELS), list(DSI_SUM_PAIRS), "dsi4"
-    else:
-        decoder_channels, decoder_pairs, ch_tag = channel_setup(cfg.get("experiment", {}))
+    decoder_channels, decoder_pairs, ch_tag = channel_setup(cfg.get("experiment", {}))
     aligned_df, fnirs_channels = processor.align_streams(
         fnirs_df,
         task_df,
@@ -608,35 +602,7 @@ def run(
         clf_i = None
         report_i = None
 
-        if use_a7d_decoder:
-            from src.models.a7d_decoder import train_subject_a7d_decoder
-
-            center_tau = mlp_cfg.get("center_tau_s", 60.0)
-            clf_i, report_i = train_subject_a7d_decoder(
-                pid,
-                condition_list,
-                filtered_dir,
-                labeled_dir,
-                task_df,
-                decoder_keys=_keys(grp),
-                agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
-                feedback_keys=_keys(fb_grp) if soft_gate_on and len(fb_grp) else None,
-                granularity=granularity,
-                window_s=float(cfg["neural"]["window_size_s"]),
-                step_s=float(cfg["neural"].get("step_size_s", 1.0)),
-                embargo_s=float(mlp_cfg.get("embargo_s", 4.0)),
-                rate_hz=float(cfg["neural"]["fnirs_rate_hz"]),
-                temporal_shift=pid_shift,
-                channels=list(decoder_channels),
-                pool_other_conditions=bool(mlp_cfg.get("pool_other_conditions", True)),
-                target_weight=float(mlp_cfg.get("target_weight", 2.0)),
-                aux_weight=float(mlp_cfg.get("aux_weight", 1.0)),
-                center_tau_s=(float(center_tau) if center_tau is not None else None),
-                C=float(mlp_cfg.get("logreg_c", 0.1)),
-                seed=trial_seed,
-            )
-            label = "A7d"
-        elif use_lstm_decoder:
+        if use_lstm_decoder:
             from src.models.lstm_decoder import train_subject_lstm_decoder
 
             clf_i, report_i = train_subject_lstm_decoder(
