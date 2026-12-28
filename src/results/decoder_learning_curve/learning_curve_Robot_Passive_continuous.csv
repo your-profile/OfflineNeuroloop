@@ -1,0 +1,136 @@
+pid,domain,task,condition,granularity,decoder,fraction,n_train_episodes,n_test_episodes,n_episodes,n_train,lag_selected,cv_metric,accuracy,f1,auc,spearman,n_holdout,error,included_in_figure,complete_cohort
+002,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (0),False,False
+002,Robot,Passive,RW,continuous,eval,0.2,6,24,30,,2.0,,,,,,,too few train windows after embargo (9),False,False
+002,Robot,Passive,RW,continuous,eval,0.3,9,21,30,23.0,2.0,,,,,0.25453720508166977,57.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.4,12,18,30,38.0,2.0,,,,,-0.038975771817518844,42.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.5,15,15,30,44.0,3.0,0.3724137931034482,,,,0.024926686217008793,32.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.6,18,12,30,52.0,3.0,-0.09531024531024533,,,,0.09565217391304347,24.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.7,21,9,30,58.0,5.0,-0.19996978167258442,,,,-0.42280701754385963,19.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.8,24,6,30,61.0,3.0,-0.3278846153846154,,,,-0.8637362637362638,14.0,,True,False
+002,Robot,Passive,RW,continuous,eval,0.9,27,3,30,81.0,5.0,-0.128319783197832,,,,,,holdout split too small or not scorable,False,False
+005,Robot,Passive,RW,continuous,eval,0.1,4,36,40,,2.0,,,,,,,too few train windows after embargo (2),False,False
+005,Robot,Passive,RW,continuous,eval,0.2,8,32,40,17.0,2.0,,,,,0.24580177104448953,104.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.3,12,28,40,27.0,2.0,,,,,0.30046850287965143,93.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.4,16,24,40,44.0,5.0,0.2860204081632653,,,,-0.24278353225721644,77.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.5,20,20,40,61.0,5.0,0.07675607974115438,,,,0.047846624062239516,60.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.6,24,16,40,74.0,4.0,0.15092502434274585,,,,-0.07628458498023714,45.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.7,28,12,40,83.0,1.0,0.1920062695924765,,,,0.4918481234270708,38.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.8,32,8,40,88.0,0.0,0.09985666507405638,,,,0.5348240469208211,32.0,,True,True
+005,Robot,Passive,RW,continuous,eval,0.9,36,4,40,103.0,0.0,0.35655638958391256,,,,0.9472527472527472,14.0,,True,True
+006,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (5),False,False
+006,Robot,Passive,RW,continuous,eval,0.2,7,28,35,,2.0,,,,,,,too few train windows after embargo (11),False,False
+006,Robot,Passive,RW,continuous,eval,0.3,10,25,35,21.0,2.0,,,,,-0.10656538252848616,96.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.4,14,21,35,41.0,0.0,-0.016526610644257703,,,,-0.13980038948393378,79.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.5,18,17,35,56.0,5.0,-0.09878371232152298,,,,0.5016223231667748,68.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.6,21,14,35,70.0,5.0,-0.04724538619275462,,,,0.2817287534268666,53.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.7,24,11,35,88.0,5.0,-0.13652233594938976,,,,0.09575289575289575,36.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.8,28,7,35,97.0,3.0,-0.14927733602776436,,,,0.08974358974358974,27.0,,True,False
+006,Robot,Passive,RW,continuous,eval,0.9,32,3,35,117.0,3.0,-0.09229211541189977,,,,,,holdout split too small or not scorable,False,False
+009,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (5),False,False
+009,Robot,Passive,RW,continuous,eval,0.2,7,28,35,,2.0,,,,,,,too few train windows after embargo (14),False,False
+009,Robot,Passive,RW,continuous,eval,0.3,10,25,35,28.0,2.0,,,,,-0.023651106614606295,182.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.4,14,21,35,72.0,2.0,0.32422103213242454,,,,-0.148276924225736,137.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.5,18,17,35,89.0,0.0,-0.03715005599104144,,,,-0.07419048909361874,121.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.6,21,14,35,114.0,1.0,0.06503931429155756,,,,0.16419463208467291,94.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.7,24,11,35,122.0,0.0,-0.014509186351706036,,,,0.08273449397044903,90.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.8,28,7,35,160.0,5.0,0.012334036812438224,,,,0.41096207215541164,47.0,,True,False
+009,Robot,Passive,RW,continuous,eval,0.9,32,3,35,183.0,5.0,-0.013560496987148726,,,,0.4990118577075099,23.0,,True,False
+010,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (6),False,False
+010,Robot,Passive,RW,continuous,eval,0.2,7,28,35,37.0,2.0,,,,,0.06709472439781293,201.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.3,10,25,35,46.0,0.0,-0.25945701357466067,,,,0.1347448780371188,196.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.4,14,21,35,90.0,0.0,0.022476939772110693,,,,-0.049609620076681765,151.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.5,18,17,35,106.0,1.0,0.20678579970615368,,,,-0.20359966679867267,130.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.6,21,14,35,139.0,0.0,0.21069283641656947,,,,-0.5673966220151426,101.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.7,24,11,35,149.0,0.0,0.22165652184627518,,,,-0.602921428784578,93.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.8,28,7,35,184.0,5.0,0.03082884516255177,,,,-0.5113122171945701,52.0,,True,True
+010,Robot,Passive,RW,continuous,eval,0.9,32,3,35,223.0,3.0,-0.17509018416555913,,,,0.8787878787878788,10.0,,True,True
+011,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (5),False,False
+011,Robot,Passive,RW,continuous,eval,0.2,7,28,35,36.0,2.0,,,,,-0.2868204515452406,132.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.3,10,25,35,47.0,4.0,0.0734945471787577,,,,0.007850018747656543,126.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.4,14,21,35,54.0,4.0,-0.318404134239749,,,,0.07311033931173512,118.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.5,18,17,35,97.0,5.0,-0.26982383692834866,,,,-0.5487782302850797,73.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.6,21,14,35,111.0,5.0,-0.14620329991457984,,,,-0.5637054354178844,59.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.7,24,11,35,119.0,5.0,-0.19117545239968528,,,,-0.4960300520788867,52.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.8,28,7,35,136.0,5.0,-0.32885397491330964,,,,-0.7599439775910365,35.0,,True,False
+011,Robot,Passive,RW,continuous,eval,0.9,32,3,35,176.0,5.0,-0.3486374642306846,,,,,,holdout split too small or not scorable,False,False
+012,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (7),False,False
+012,Robot,Passive,RW,continuous,eval,0.2,7,28,35,,2.0,,,,,,,too few train windows after embargo (12),False,False
+012,Robot,Passive,RW,continuous,eval,0.3,10,25,35,34.0,2.0,,,,,0.10551959278360237,142.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.4,14,21,35,54.0,4.0,0.16896551724137934,,,,0.2172221204907526,128.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.5,18,17,35,61.0,5.0,0.05527176949477213,,,,0.2624868374868375,111.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.6,21,14,35,81.0,5.0,0.11516580970800509,,,,0.2172217684139143,92.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.7,24,11,35,98.0,5.0,0.17509848641924114,,,,0.15466493891151428,73.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.8,28,7,35,129.0,5.0,-0.0519021434182471,,,,0.44374176548089583,45.0,,True,False
+012,Robot,Passive,RW,continuous,eval,0.9,32,3,35,161.0,3.0,0.08792509283252746,,,,0.7105263157894737,19.0,,True,False
+013,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (4),False,False
+013,Robot,Passive,RW,continuous,eval,0.2,7,28,35,22.0,2.0,,,,,0.07305318467478057,177.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.3,10,25,35,43.0,0.0,-0.37734877734877736,,,,0.051994244568621735,157.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.4,14,21,35,61.0,5.0,-0.018197781147737253,,,,0.03370522607163828,130.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.5,18,17,35,88.0,5.0,-0.09615287360473937,,,,-0.07709880068532267,103.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.6,21,14,35,107.0,4.0,0.06521850548399222,,,,-0.22309886936000844,88.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.7,24,11,35,124.0,5.0,0.107353644048123,,,,-0.07857769973661108,67.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.8,28,7,35,151.0,5.0,0.02195950751529136,,,,0.20470383275261325,41.0,,True,True
+013,Robot,Passive,RW,continuous,eval,0.9,32,3,35,174.0,5.0,0.0775018719770101,,,,-0.0823529411764706,16.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (0),False,False
+015,Robot,Passive,RW,continuous,eval,0.2,6,24,30,19.0,2.0,,,,,0.26009115510611025,119.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.3,9,21,30,33.0,2.0,,,,,0.2255636446079049,106.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.4,12,18,30,45.0,3.0,-0.7843478260869564,,,,0.053067321028486075,104.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.5,15,15,30,61.0,0.0,0.3456502652975531,,,,-0.05681961294655976,83.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.6,18,12,30,84.0,0.0,0.6049980627663697,,,,-0.2497119815668203,63.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.7,21,9,30,95.0,5.0,-0.2331508444962143,,,,-0.45333736031410443,43.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.8,24,6,30,113.0,5.0,-0.14806295399515743,,,,-0.6369230769230769,25.0,,True,True
+015,Robot,Passive,RW,continuous,eval,0.9,27,3,30,124.0,2.0,-0.2218438050499119,,,,-0.6615384615384616,14.0,,True,True
+016,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (8),False,False
+016,Robot,Passive,RW,continuous,eval,0.2,6,24,30,18.0,2.0,,,,,0.008673303087569223,117.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.3,9,21,30,46.0,5.0,-0.29067892275439444,,,,0.08931835422461439,94.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.4,12,18,30,56.0,4.0,-0.3038621839399834,,,,0.09232843987481795,92.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.5,15,15,30,63.0,5.0,-0.05838454784899035,,,,-0.017533989685888422,80.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.6,18,12,30,74.0,5.0,0.16978319783197832,,,,0.03872247155829246,66.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.7,21,9,30,100.0,5.0,0.33383379096657184,,,,0.10487804878048783,41.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.8,24,6,30,114.0,5.0,0.3710662883145436,,,,0.125615763546798,29.0,,True,False
+016,Robot,Passive,RW,continuous,eval,0.9,27,3,30,137.0,5.0,-0.20023310023310023,,,,,,holdout split too small or not scorable,False,False
+017,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (7),False,False
+017,Robot,Passive,RW,continuous,eval,0.2,6,24,30,18.0,2.0,,,,,0.11787368327481222,150.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.3,9,21,30,43.0,0.0,0.12328117591275484,,,,0.024629733783277086,127.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.4,12,18,30,61.0,0.0,0.18644744193471152,,,,0.11339078862014643,109.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.5,15,15,30,84.0,4.0,0.06329470606882465,,,,-0.23273739327326762,86.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.6,18,12,30,107.0,4.0,0.016909337599481586,,,,-0.0008335648791330927,60.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.7,21,9,30,128.0,4.0,-0.06375674600340743,,,,-0.2172473867595819,41.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.8,24,6,30,151.0,4.0,-0.05705815590520903,,,,-0.5637254901960785,17.0,,True,True
+017,Robot,Passive,RW,continuous,eval,0.9,27,3,30,164.0,0.0,-0.12629263872930388,,,,0.5000000000000001,8.0,,True,True
+018,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (6),False,False
+018,Robot,Passive,RW,continuous,eval,0.2,6,24,30,,2.0,,,,,,,too few train windows after embargo (11),False,False
+018,Robot,Passive,RW,continuous,eval,0.3,9,21,30,32.0,2.0,,,,,0.15092306651939677,110.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.4,12,18,30,55.0,0.0,-0.12712850343733473,,,,0.42704149933065594,82.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.5,15,15,30,82.0,5.0,0.2244549329012716,,,,0.1658026113671275,63.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.6,18,12,30,94.0,0.0,0.3778403113822848,,,,0.02867715078630897,46.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.7,21,9,30,99.0,0.0,0.399673849737915,,,,0.02584879669394701,42.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.8,24,6,30,103.0,0.0,0.26531475930171045,,,,0.027975343764817445,37.0,,True,False
+018,Robot,Passive,RW,continuous,eval,0.9,27,3,30,118.0,0.0,0.23369315499606605,,,,0.5614035087719299,19.0,,True,False
+019,Robot,Passive,RW,continuous,eval,0.1,4,31,35,,2.0,,,,,,,too few train windows after embargo (10),False,False
+019,Robot,Passive,RW,continuous,eval,0.2,7,28,35,17.0,2.0,,,,,-0.32216942599432874,164.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.3,10,25,35,44.0,4.0,0.2035294117647059,,,,0.32538636071749644,141.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.4,14,21,35,70.0,0.0,0.08708133971291866,,,,-0.1346768730524319,121.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.5,18,17,35,92.0,3.0,0.22823747680890535,,,,0.158337314859054,91.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.6,21,14,35,104.0,0.0,0.17287554443517747,,,,0.16477052587087462,88.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.7,24,11,35,128.0,0.0,0.3388791337430495,,,,-0.0289340485004155,62.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.8,28,7,35,146.0,0.0,0.15179846773146344,,,,0.36956521739130427,45.0,,True,True
+019,Robot,Passive,RW,continuous,eval,0.9,32,3,35,171.0,3.0,0.27204774848080887,,,,0.7747252747252747,13.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (8),False,False
+020,Robot,Passive,RW,continuous,eval,0.2,6,24,30,26.0,2.0,,,,,0.2725646532717253,120.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.3,9,21,30,43.0,5.0,0.3725296442687747,,,,-0.007059921210864607,105.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.4,12,18,30,49.0,5.0,0.15479321517057365,,,,-0.05781994147237151,98.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.5,15,15,30,62.0,4.0,0.28087185555597965,,,,0.09544771018455228,76.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.6,18,12,30,85.0,5.0,-0.022933588150979456,,,,0.05742993125330512,61.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.7,21,9,30,104.0,1.0,-0.03932556409620629,,,,0.3266221687274318,38.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.8,24,6,30,123.0,3.0,-0.0061286852224867235,,,,0.12549407114624506,23.0,,True,True
+020,Robot,Passive,RW,continuous,eval,0.9,27,3,30,134.0,2.0,-0.08960571942292049,,,,0.3846153846153847,12.0,,True,True
+024,Robot,Passive,RW,continuous,eval,0.1,3,27,30,,2.0,,,,,,,too few train windows after embargo (12),False,False
+024,Robot,Passive,RW,continuous,eval,0.2,6,24,30,22.0,2.0,,,,,-0.058462456776390455,132.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.3,9,21,30,29.0,2.0,,,,,-0.07964334100720337,126.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.4,12,18,30,45.0,5.0,-0.3221207205668915,,,,-0.14770256743747168,98.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.5,15,15,30,70.0,4.0,-0.3937935748462064,,,,-0.024497099839565595,73.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.6,18,12,30,83.0,4.0,-0.07337419135171945,,,,0.030730758544040022,60.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.7,21,9,30,108.0,3.0,-0.1302296220310897,,,,0.3736842105263158,39.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.8,24,6,30,119.0,3.0,-0.1380505648980077,,,,0.30131964809384165,32.0,,True,False
+024,Robot,Passive,RW,continuous,eval,0.9,27,3,30,145.0,2.0,-0.035542205728579336,,,,,,holdout split too small or not scorable,False,False

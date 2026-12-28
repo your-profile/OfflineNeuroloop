@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .channels import CHANNELS_8, PAIRS_8
+from .channels import CHANNELS_DSI, PAIRS_DSI
 from .settings import normalize_granularity
 
 
@@ -59,8 +59,8 @@ def build_windows(
     timestamps ``T`` are stored on the label/event timeline so episode splits
     and embargoes stay aligned with task time.
     """
-    channels = channels or CHANNELS_8
-    pairs = pairs or PAIRS_8
+    channels = channels or CHANNELS_DSI
+    pairs = pairs or PAIRS_DSI
     g = normalize_granularity(granularity)
     w = int(round(window_s * rate))
     st = max(int(round(step_s * rate)), 1)

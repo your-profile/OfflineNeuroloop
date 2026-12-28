@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .channels import CHANNELS_8, CHANNELS_6, PAIRS_8, PAIRS_6, CONDS, DOMAINS
+from .channels import CHANNELS_8, CHANNELS_DSI, PAIRS_8, PAIRS_DSI, CONDS, DOMAINS
 
 LABEL_COLS = {
     "binary": "binary_optimal",
@@ -44,10 +44,10 @@ def normalize_task(task: str | None) -> str:
 
 
 def channel_setup(cfg: dict):
-    drop = cfg.get("drop_suspect_channels", False)
-    if drop:
-        return CHANNELS_6, PAIRS_6, f"{len(CHANNELS_6)}"
-    return CHANNELS_8, PAIRS_8, "8"
+    """Return decoder channels. Default is DSI-only; phase channels are opt-in."""
+    if bool(cfg.get("use_phase_channels", False)):
+        return CHANNELS_8, PAIRS_8, "8"
+    return CHANNELS_DSI, PAIRS_DSI, "4"
 
 
 def expand_jobs(cfg: dict) -> list[tuple[str, list[str]]]:

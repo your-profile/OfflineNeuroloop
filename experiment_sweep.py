@@ -161,6 +161,8 @@ def make_run_name(cfg: dict) -> str:
         use_yaml_steps = isinstance(ub, bool) or str(ub).strip().lower() in ("true", "yes", "on")
         if use_yaml_steps and e.get("upperbound_steps") not in (None, ""):
             base += f"_steps{e.get('upperbound_steps')}"
+    if _as_bool(e.get("dense_reward", False)):
+        base += "__dense"
     return base
 
 
@@ -232,7 +234,9 @@ def build_cfg(
             }
         )
         mlp_update = {
-            "type": domain_cfg["mlp"].get("type", "lda"),
+            "type": (
+                "ridge" if str(granularity).lower().startswith("c") else "lda"
+            ),
             "model_noise": domain_cfg["mlp"].get("model_noise", 0.0),
             "ridge_alpha": domain_cfg["mlp"].get("ridge_alpha", 10.0),
             "n_folds": domain_cfg["mlp"].get("n_folds", 8),
@@ -276,6 +280,10 @@ def build_cfg(
                 "model_granularity": granularity,
                 "random_state": seed,
             }
+        )
+        cfg.setdefault("mlp", {})
+        cfg["mlp"]["type"] = (
+            "ridge" if str(granularity).lower().startswith("c") else "lda"
         )
 
     integration = str(integration).lower().strip()
@@ -619,4 +627,9 @@ def generate_manifest_shards(
 
 def slurm_time_for_domain(domain_key: str) -> str:
     norm = normalize_domain_filter(domain_key)
-    return DOMAIN_SLURM_TIME.get(norm, "4:00:00")
+    if norm in DOMAIN_SLURM_TIME:
+        return DOMAIN_SLURM_TIME[norm]
+    for key, val in DOMAIN_SLURM_TIME.items():
+        if norm.startswith(key):
+            return val
+    return "4:00:00"

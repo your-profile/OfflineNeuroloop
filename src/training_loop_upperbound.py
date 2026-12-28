@@ -76,6 +76,7 @@ def train(env:gymnasium.Env,
 
     # domain key
     domain_key = task_df["condition"].iloc[0][0]
+    utils_rl.reset_mapping(domain_key)
     end_tag_episodes = 500 #episodes to follow neural injection
 
     # granularity index
@@ -395,6 +396,7 @@ def train_robot(env:gymnasium.Env,
     """
 
     set_global_seed(seed)
+    utils_rl.reset_mapping("R")
 
     blank_episode_dict = {
             "state": [],

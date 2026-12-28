@@ -3,8 +3,8 @@
 #
 # Trial count (full grid):
 #   seeds × conditions × granularities × domains
-# Finetune-only RL sweeps with single_subject / ensemble decoders.
-# Importance sampling is off: rl.per_beta = 0.0. Prioritized sampling stays on.
+# Finetune-only upperbound oracle sweeps. PER / importance sampling matches the
+# main decoder sweeps (domain/base YAML, default rl.per_beta = 0.4).
 
 base_config: configs/base.yaml
 
@@ -44,10 +44,12 @@ domains:
   - domain_config: configs/domains/robot_active.yaml
     domain_key: Robot_Active
     tasks: [Active]
-
-overrides:
-  rl:
-    per_beta: 0.0
+  - domain_config: configs/domains/robot_passive_dense.yaml
+    domain_key: Robot_PassiveDense
+    tasks: [Passive]
+  - domain_config: configs/domains/robot_active_dense.yaml
+    domain_key: Robot_ActiveDense
+    tasks: [Active]
 
 # Each ablation block is a separate study (not crossed with the other).
 ablations:

@@ -44,7 +44,7 @@ def main() -> None:
         "--decoder-type",
         type=str,
         default=None,
-        help="Optional override for mlp.type (e.g. lda, lstm)",
+        help="Optional override for mlp.type (lda or ridge)",
     )
     parser.add_argument(
         "--use-auc-score",

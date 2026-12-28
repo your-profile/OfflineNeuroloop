@@ -8,6 +8,22 @@ from src.envs.lunar_lander import LunarLander
 from src.envs.flappy_bird import FlappyBirdEnv
 from src.seed_utils import set_global_seed
 
+_FETCH_REWARD_TYPE = "sparse"
+
+
+def set_fetch_reward_type(reward_type: str = "sparse") -> None:
+    """Switch Fetch between sparse ({-1, 0}) and dense (negative distance) rewards."""
+    global _FETCH_REWARD_TYPE
+    token = str(reward_type or "sparse").strip().lower()
+    if token not in ("sparse", "dense"):
+        raise ValueError(f"Unsupported Fetch reward_type={reward_type!r}. Use sparse or dense.")
+    _FETCH_REWARD_TYPE = token
+
+
+def fetch_reward_type() -> str:
+    return _FETCH_REWARD_TYPE
+
+
 # Makes the Fetch Pick and Place environment
 def make_fetch_env(max_episode_steps=50, mujoco_version: int = 4, verbose: bool = False, render_mode: str = "rgb_array"):
     """
@@ -17,7 +33,12 @@ def make_fetch_env(max_episode_steps=50, mujoco_version: int = 4, verbose: bool 
 
     gymnasium.register_envs(gymnasium_robotics)
 
-    return gymnasium.make("FetchPickAndPlace-v4", render_mode=render_mode, max_episode_steps=max_episode_steps)
+    kwargs = {"max_episode_steps": max_episode_steps}
+    if render_mode:
+        kwargs["render_mode"] = render_mode
+    if _FETCH_REWARD_TYPE == "dense":
+        kwargs["reward_type"] = "dense"
+    return gymnasium.make("FetchPickAndPlace-v4", **kwargs)
     
 #Gets the expected reward ranges for each domain
 def get_expected_reward(domain: str):
@@ -136,7 +157,7 @@ def load_ddpg_agent(env, buffer_type: str, seed: int | None = None, verbose: boo
     tau = 0.05
     k_future = 4
 
-    test_env = gymnasium.make("FetchPickAndPlace-v4")
+    test_env = make_fetch_env(max_episode_steps=50, render_mode=None)
     state_shape = test_env.observation_space.spaces["observation"].shape
     n_actions = test_env.action_space.shape[0]
     n_goals = test_env.observation_space.spaces["desired_goal"].shape[0]
@@ -167,7 +188,8 @@ def load_ddpg_agent(env, buffer_type: str, seed: int | None = None, verbose: boo
 # Gets the conditions for each task in the dataset
 def get_conditions(domain, task: str, verbose = False):
 
-    domain_letter = str(domain[0]).upper()
+    domain_letter = str(domain).strip()[0].upper()
+    task = str(task).strip()
     condition_list = []
 
     if task.lower() == "passive":

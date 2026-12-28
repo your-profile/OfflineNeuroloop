@@ -9,7 +9,8 @@
 # Trial count (full grid):
 #   integrations × (sum of ablation vals) × seeds × granularities × conditions
 #   × domains × tasks
-# Finetune-only RL sweeps with single_subject / ensemble decoders.
+# Noise ablation after the original beta sweep. Prefer noise_ablation.py,
+# which locks the best Beta per domain/task/granularity/condition first.
 
 base_config: configs/base.yaml
 

@@ -19,6 +19,80 @@ class DatasetProcessor:
         self.fnirs_df = None
         self.label_df = None
 
+    @staticmethod
+    def _normalize_pid(value) -> str:
+        from src.models.decoder_bank import normalize_pid
+
+        if value is None or (isinstance(value, float) and not np.isfinite(value)):
+            return ""
+        try:
+            num = float(value)
+            if np.isfinite(num) and num == int(num):
+                return normalize_pid(int(num))
+        except (TypeError, ValueError):
+            pass
+        return normalize_pid(value)
+
+    def _pid_series(self, df: pd.DataFrame) -> pd.Series | None:
+        for col in ("pid", "participant_id", "participantKey"):
+            if col in df.columns:
+                return df[col]
+        return None
+
+    def _participant_mask(self, df: pd.DataFrame, participant) -> pd.Series | None:
+        if participant is None or df is None or len(df) == 0:
+            return None
+        series = self._pid_series(df)
+        if series is None:
+            return None
+        want = self._normalize_pid(participant)
+        return series.map(self._normalize_pid) == want
+
+    def _decoder_train_mask(self, df: pd.DataFrame, decoder_keys) -> np.ndarray:
+        """True on rows whose (pid, episode) is in the decoder-train split."""
+        if decoder_keys is None:
+            return np.ones(len(df), dtype=bool)
+        wanted = {
+            (self._normalize_pid(pid), int(ep))
+            for pid, ep in decoder_keys
+            if ep is not None and str(ep) != "<NA>"
+        }
+        pid_s = self._pid_series(df)
+        ep_s = None
+        if "episode" in df.columns:
+            ep_s = pd.to_numeric(df["episode"], errors="coerce")
+        if "episode_label" in df.columns:
+            lab = pd.to_numeric(df["episode_label"], errors="coerce")
+            ep_s = lab if ep_s is None else ep_s.fillna(lab)
+        if pid_s is None or ep_s is None:
+            return np.ones(len(df), dtype=bool)
+        mask = np.zeros(len(df), dtype=bool)
+        for i, (pid, ep) in enumerate(zip(pid_s.to_numpy(), ep_s.to_numpy())):
+            if pd.isna(ep):
+                continue
+            mask[i] = (self._normalize_pid(pid), int(ep)) in wanted
+        return mask
+
+    def _group_keys(self, df: pd.DataFrame) -> list[tuple]:
+        pid_s = self._pid_series(df)
+        if pid_s is None:
+            return [("__all__", df)]
+        keys = []
+        work = df.copy()
+        work["_pid"] = pid_s.map(self._normalize_pid)
+        if "condition" in work.columns:
+            cond = work["condition"]
+            cond = cond.groupby(work["_pid"], sort=False).transform(lambda s: s.ffill().bfill())
+            work["_cond"] = cond.astype(str)
+            grouped = work.groupby(["_pid", "_cond"], sort=False, dropna=False)
+            for key, grp in grouped:
+                keys.append((key, grp.drop(columns=["_pid", "_cond"])))
+        else:
+            grouped = work.groupby("_pid", sort=False, dropna=False)
+            for key, grp in grouped:
+                keys.append((key, grp.drop(columns=["_pid"])))
+        return keys
+
     # aligns fNIRS and RL task statistics by timestamp
     def align_streams(self, 
                       fnirs_df: pd.DataFrame, 
@@ -26,7 +100,7 @@ class DatasetProcessor:
                       labels_df: pd.DataFrame, 
                       resample_rate_hz: float = 5.2, 
                       label_tolerance_s: float = 0.3, 
-                      neural_channels: List[str] = ["L_O_DSI", "L_D_DSI", "L_O_DSphi", "L_D_DSphi", "R_O_DSI", "R_D_DSI", "R_O_DSphi", "R_D_DSphi"], 
+                      neural_channels: List[str] = ["L_O_DSI", "L_D_DSI", "R_O_DSI", "R_D_DSI"], 
                       gap_threshold_s: float = 600, 
                       verbose = False) -> Tuple[pd.DataFrame, List[str]]:
 
@@ -273,43 +347,76 @@ class DatasetProcessor:
                     label_col_binary: str = 'binary_optimal',
                     label_col_ternary: str = 'discrete_optimal',
                     label_col_continuous: str = 'continuous_optimal',
-                    verbose: bool = False
+                    verbose: bool = False,
+                    delay_by_pid: dict | None = None,
+                    decoder_keys=None,
             ) -> pd.DataFrame:
         """Align labels to delayed hemodynamics.
 
         After the shift, brain at time ``t`` pairs with the event label from
         ``t - delay_s`` (``label_shifted[t] = label[t - delay]``).
+
+        Continuous labels are canonicalized per participant (and condition when
+        present). If ``decoder_keys`` is given, polarity and min/max use only
+        decoder-train episodes. ``delay_by_pid`` applies each subject's selected
+        hemodynamic lag; otherwise ``delay_s`` is used for every row.
         """
         df = aligned_df.copy()
-        # Shared continuous meaning: error in [0, 1], 0 = best action quality.
-        df[label_col_continuous] = canonicalize_continuous_frame(
-            df, continuous_col=label_col_continuous, binary_col=label_col_binary
-        )
-        
-        dt = (df.index[1] - df.index[0]).total_seconds()
-        shift_periods = int(round(float(delay_s) / dt))
+        delay_by_pid = {
+            self._normalize_pid(k): float(v) for k, v in (delay_by_pid or {}).items()
+        }
+        parts = []
+        for key, grp in self._group_keys(df):
+            part = grp.copy()
+            pid = key[0] if isinstance(key, tuple) else key
+            lag = delay_by_pid.get(self._normalize_pid(pid), float(delay_s))
+            if label_col_continuous in part.columns:
+                fit_mask = self._decoder_train_mask(part, decoder_keys)
+                part[label_col_continuous] = canonicalize_continuous_frame(
+                    part,
+                    continuous_col=label_col_continuous,
+                    binary_col=label_col_binary,
+                    fit_mask=fit_mask,
+                )
+            if len(part) < 2:
+                continue
+            dt = (part.index[1] - part.index[0]).total_seconds()
+            if not np.isfinite(dt) or dt <= 0:
+                dt = 1.0 / 5.2
+            shift_periods = int(round(float(lag) / dt))
+            gaps = part.index.to_series().diff().dt.total_seconds()
+            segment_id = (gaps > self.gap_threshold_s).cumsum()
+            for col_shifted, col_orig in [
+                ("binary_label_shifted", label_col_binary),
+                ("ternary_label_shifted", label_col_ternary),
+                ("continuous_label_shifted", label_col_continuous),
+            ]:
+                part[col_shifted] = np.nan
+                for seg in segment_id.unique():
+                    mask = segment_id == seg
+                    seg_labels = part.loc[mask, col_orig]
+                    part.loc[mask, col_shifted] = seg_labels.shift(+shift_periods).values
+            parts.append(part)
+            if verbose:
+                print(
+                    f"shift_labels_for_delay: pid={pid} delay_s={lag} "
+                    f"periods={shift_periods} rows={len(part)}"
+                )
 
-        # detect segment boundaries
-        gaps = df.index.to_series().diff().dt.total_seconds()
-        segment_id = (gaps > self.gap_threshold_s).cumsum()
-
-        for col_shifted, col_orig in [('binary_label_shifted',   label_col_binary),
-                                      ('ternary_label_shifted', label_col_ternary),
-                                      ('continuous_label_shifted', label_col_continuous)]:
-            df[col_shifted] = np.nan
-
-            for seg in segment_id.unique():
-                mask = segment_id == seg
-                seg_labels = df.loc[mask, col_orig]
-                # Positive lag: label_shifted[t] = label[t - delay]
-                df.loc[mask, col_shifted] = seg_labels.shift(+shift_periods).values
-
+        if not parts:
+            df = df.iloc[0:0].copy()
+        else:
+            df = pd.concat(parts).sort_index()
         df = df.dropna(subset=['binary_label_shifted', 'ternary_label_shifted', 'continuous_label_shifted'])
-        self.label_df = df[['binary_label_shifted', 'ternary_label_shifted', 'continuous_label_shifted']].copy()
+        keep_cols = ['binary_label_shifted', 'ternary_label_shifted', 'continuous_label_shifted']
+        for col in ("pid", "participant_id", "participantKey", "episode", "episode_label", "condition"):
+            if col in df.columns:
+                keep_cols.append(col)
+        self.label_df = df[keep_cols].copy()
         self.fnirs_df = df
 
         if verbose:
-            print(f"shift_labels_for_delay: delay_s={delay_s} periods={shift_periods} rows={len(df)}")
+            print(f"shift_labels_for_delay: rows={len(df)}")
 
         return df
 
@@ -347,9 +454,15 @@ class DatasetProcessor:
     def get_fnirs_sample(self,
         timestamp,
         temporal_shift: float = 0.0,
-        fnirs_channels: List[str] = ["L_O_DSI", "L_D_DSI", "L_O_DSphi", "L_D_DSphi",
-                                    "R_O_DSI", "R_D_DSI", "R_O_DSphi", "R_D_DSphi"]
+        fnirs_channels: List[str] = ["L_O_DSI", "L_D_DSI", "R_O_DSI", "R_D_DSI"],
+        participant=None,
     ):
+        df = self.fnirs_df
+        mask = self._participant_mask(df, participant)
+        if mask is not None:
+            df = df.loc[mask]
+        if df is None or len(df) == 0:
+            return None
         # Convert temporal_shift to Timedelta if it isn't already
         if not isinstance(temporal_shift, pd.Timedelta):
             temporal_shift = pd.Timedelta(seconds=temporal_shift)
@@ -357,12 +470,12 @@ class DatasetProcessor:
         # Find closest fNIRS sample to (timestamp + temporal_shift)
         target_time = timestamp + temporal_shift
 
-        if "time" in self.fnirs_df.columns:
-            closest_idx = int((self.fnirs_df["time"] - target_time).abs().argmin())
+        if "time" in df.columns:
+            closest_idx = int((df["time"] - target_time).abs().argmin())
         else:
-            closest_idx = self._nearest_iloc_from_datetime_index(self.fnirs_df, "fnirs", target_time)
+            closest_idx = self._nearest_iloc_from_datetime_index(df, "fnirs", target_time)
 
-        fnirs_neural_data = self.fnirs_df.iloc[closest_idx][fnirs_channels]
+        fnirs_neural_data = df.iloc[closest_idx][fnirs_channels]
 
         return fnirs_neural_data
 
@@ -373,6 +486,7 @@ class DatasetProcessor:
         fnirs_channels: List[str] | None = None,
         min_fill: float = 0.85,
         temporal_shift: float = 0.0,
+        participant=None,
     ):
         """Return raw fNIRS window [T, C] ending at ``timestamp + temporal_shift``.
 
@@ -381,7 +495,11 @@ class DatasetProcessor:
         Uses the aligned ``fnirs_df`` stream (not the RL-step buffer), so short
         episodes still see a full context from the continuous recording.
         """
-        if self.fnirs_df is None or len(self.fnirs_df) < 2:
+        df = self.fnirs_df
+        mask = self._participant_mask(df, participant)
+        if mask is not None:
+            df = df.loc[mask]
+        if df is None or len(df) < 2:
             return None
         channels = list(fnirs_channels or self.neural_channels or [])
         if not channels:
@@ -393,7 +511,7 @@ class DatasetProcessor:
         else:
             target = target.tz_convert("UTC")
 
-        idx = self.fnirs_df.index
+        idx = df.index
         if not isinstance(idx, pd.DatetimeIndex):
             return None
         if idx.tz is None:
@@ -402,7 +520,7 @@ class DatasetProcessor:
             idx = idx.tz_convert("UTC")
 
         t0 = target - pd.Timedelta(seconds=float(window_duration_s))
-        seg = self.fnirs_df.loc[(idx >= t0) & (idx <= target), channels]
+        seg = df.loc[(idx >= t0) & (idx <= target), channels]
         if len(seg) < 2:
             return None
         span = (seg.index[-1] - seg.index[0]).total_seconds()
@@ -419,6 +537,7 @@ class DatasetProcessor:
         ambig_hi: float = 0.75,
         min_majority: float = 0.5,
         temporal_shift: float = 0.0,
+        participant=None,
     ):
         """Window-aggregated label matching ``src.eval.features.build_windows``.
 
@@ -429,7 +548,11 @@ class DatasetProcessor:
         Returns (label, valid). ``valid=False`` for ambiguous binary / weak
         discrete majority (those windows are dropped in eval).
         """
-        if self.label_df is None or len(self.label_df) < 2:
+        df = self.label_df
+        mask = self._participant_mask(df, participant)
+        if mask is not None:
+            df = df.loc[mask]
+        if df is None or len(df) < 2:
             return None, False
         g = str(granularity).lower().strip()
         if g.startswith("c"):
@@ -444,7 +567,7 @@ class DatasetProcessor:
             target = target.tz_localize("UTC")
         else:
             target = target.tz_convert("UTC")
-        idx = self.label_df.index
+        idx = df.index
         if not isinstance(idx, pd.DatetimeIndex):
             return None, False
         if idx.tz is None:
@@ -453,7 +576,7 @@ class DatasetProcessor:
             idx = idx.tz_convert("UTC")
 
         t0 = target - pd.Timedelta(seconds=float(window_duration_s))
-        labs = self.label_df.loc[(idx >= t0) & (idx <= target), col].dropna().to_numpy(dtype=float)
+        labs = df.loc[(idx >= t0) & (idx <= target), col].dropna().to_numpy(dtype=float)
         if len(labs) < 5:
             return None, False
 
@@ -473,8 +596,15 @@ class DatasetProcessor:
     def get_label_sample(self,
         timestamp,
         temporal_shift: float = 0.0,
-        label_types: List[str] = ['binary_label_shifted', 'ternary_label_shifted', 'continuous_label_shifted']
+        label_types: List[str] = ['binary_label_shifted', 'ternary_label_shifted', 'continuous_label_shifted'],
+        participant=None,
     ):
+        df = self.label_df
+        mask = self._participant_mask(df, participant)
+        if mask is not None:
+            df = df.loc[mask]
+        if df is None or len(df) == 0:
+            return None
         # Convert temporal_shift to Timedelta if it isn't already
         if not isinstance(temporal_shift, pd.Timedelta):
             temporal_shift = pd.Timedelta(seconds=temporal_shift)
@@ -482,12 +612,12 @@ class DatasetProcessor:
         # Find closest fNIRS sample to (timestamp + temporal_shift)
         target_time = timestamp + temporal_shift
 
-        if "time" in self.label_df.columns:
-            closest_idx = int((self.label_df["time"] - target_time).abs().argmin())
+        if "time" in df.columns:
+            closest_idx = int((df["time"] - target_time).abs().argmin())
         else:
-            closest_idx = self._nearest_iloc_from_datetime_index(self.label_df, "label", target_time)
+            closest_idx = self._nearest_iloc_from_datetime_index(df, "label", target_time)
 
-        label_data = self.label_df.iloc[closest_idx][label_types]
+        label_data = df.iloc[closest_idx][label_types]
 
         if label_data.isna().any() or label_data.isnull().any():
             return label_data.fillna(0.0)

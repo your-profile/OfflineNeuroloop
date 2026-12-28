@@ -63,6 +63,23 @@ class SubjectDecoderBank:
             return float(self.soft_weights[pid])
         return 1.0
 
+    def temporal_shift_for(self, participant=None) -> float | None:
+        """Hemodynamic lag selected when this subject's decoder was trained."""
+        pid = normalize_pid(participant) if participant is not None else self._active_pid
+        if not pid:
+            return None
+        model = self.models.get(pid)
+        if model is not None and getattr(model, "temporal_shift", None) is not None:
+            return float(model.temporal_shift)
+        report = self.reports.get(pid)
+        if report is None:
+            report = self.reports.get(str(pid))
+        if isinstance(report, dict):
+            for key in ("lag_selected", "temporal_shift"):
+                if report.get(key) is not None:
+                    return float(report[key])
+        return None
+
     def _infer_classes(self):
         for m in self.models.values():
             if hasattr(m, "classes_"):

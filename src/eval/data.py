@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .channels import CHANNELS_8
+from .channels import CHANNELS_DSI
 from .settings import LABEL_COLS, normalize_granularity
 from src.neural.continuous_labels import to_canonical_continuous_error
 
@@ -75,13 +75,14 @@ def load_aligned(
     channels: list[str] | None = None,
     robust_scale: bool = True,
     granularity: str = "binary",
+    canonicalize_continuous: bool = True,
     *,
     return_reason: bool = False,
 ):
     """
     y dtype: int for binary/discrete, float for continuous.
     """
-    channels = channels or CHANNELS_8
+    channels = channels or CHANNELS_DSI
     g = normalize_granularity(granularity)
     col = LABEL_COLS[g]
     pid = pid_key(pid)
@@ -135,7 +136,7 @@ def load_aligned(
         Z = X
 
     y = pd.to_numeric(l[col], errors="coerce").to_numpy(float)
-    if g == "continuous":
+    if g == "continuous" and canonicalize_continuous:
         y = to_canonical_continuous_error(
             y,
             actions=l["actions"].to_numpy() if "actions" in l.columns else None,
@@ -152,7 +153,7 @@ def load_aligned(
 
 def load_run_only(path: str | Path, channels: list[str] | None = None):
     """Load a single processed run"""
-    channels = channels or CHANNELS_8
+    channels = channels or CHANNELS_DSI
     d = pd.read_csv(path)
     t = pd.to_datetime(d["time"], utc=True)
     el = (t - t.iloc[0]).dt.total_seconds().to_numpy()

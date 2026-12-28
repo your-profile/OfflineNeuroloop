@@ -104,27 +104,50 @@ def to_canonical_continuous_error(
     optimal_actions=None,
     binary=None,
     min_abs_corr: float = 0.15,
+    fit_mask=None,
 ) -> np.ndarray:
-    """Map raw continuous labels onto shared error in [0, 1]."""
+    """Map raw continuous labels onto shared error in [0, 1].
+
+    When ``fit_mask`` is given, polarity and min/max are estimated only on
+    those samples, then applied to the full series. This keeps decoder-train
+    scaling from using later RL-holdout extrema.
+    """
     raw = _as_float_array(continuous)
+    fit = np.ones(len(raw), dtype=bool) if fit_mask is None else np.asarray(fit_mask, dtype=bool)
+    if fit.shape[0] != len(raw):
+        raise ValueError("fit_mask length must match continuous labels")
+
+    def _masked(values):
+        if values is None:
+            return None
+        arr = _as_float_array(values)
+        n = min(len(arr), len(raw))
+        out = np.full(len(raw), np.nan, dtype=float)
+        out[:n] = arr[:n]
+        out[~fit] = np.nan
+        return out
+
     optimality = infer_continuous_is_optimality(
-        raw,
-        actions=actions,
-        optimal_actions=optimal_actions,
-        binary=binary,
+        np.where(fit, raw, np.nan),
+        actions=_masked(actions),
+        optimal_actions=_masked(optimal_actions),
+        binary=_masked(binary),
         min_abs_corr=min_abs_corr,
     )
     error = -raw if optimality else raw.copy()
-    finite = np.isfinite(error)
+    finite_fit = fit & np.isfinite(error)
     out = np.full_like(error, np.nan, dtype=float)
-    if not bool(finite.any()):
-        return out
-    lo = float(np.min(error[finite]))
-    hi = float(np.max(error[finite]))
+    finite = np.isfinite(error)
+    if not bool(finite_fit.any()):
+        if not bool(finite.any()):
+            return out
+        finite_fit = finite
+    lo = float(np.min(error[finite_fit]))
+    hi = float(np.max(error[finite_fit]))
     if hi <= lo:
         out[finite] = 0.0
         return out
-    out[finite] = (error[finite] - lo) / (hi - lo)
+    out[finite] = np.clip((error[finite] - lo) / (hi - lo), 0.0, 1.0)
     return out
 
 
@@ -135,8 +158,12 @@ def canonicalize_continuous_frame(
     binary_col: str = "binary_optimal",
     action_cols: tuple[str, ...] = ("actions", "actions_label"),
     optimal_cols: tuple[str, ...] = ("optimal_actions", "optimal_actions_label"),
+    fit_mask=None,
 ) -> pd.Series:
-    """Canonicalize a label frame that may contain task or labeled action columns."""
+    """Canonicalize a label frame that may contain task or labeled action columns.
+
+    ``fit_mask`` restricts polarity and min/max to decoder-train samples.
+    """
     if continuous_col not in df.columns:
         raise KeyError(f"Missing continuous label column {continuous_col!r}")
 
@@ -148,5 +175,6 @@ def canonicalize_continuous_frame(
         actions=None if actions is None else actions.to_numpy(),
         optimal_actions=None if optimal is None else optimal.to_numpy(),
         binary=None if binary is None else binary.to_numpy(),
+        fit_mask=fit_mask,
     )
     return pd.Series(values, index=df.index, name=continuous_col)
