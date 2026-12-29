@@ -10,8 +10,13 @@ experiment:
   finetune_threshold: 0.0
   verbose: False
   eval_update: 10000
-  mlp_episode_fraction: 0.65  # time-ordered; early episodes train the LDA
-  decoder_episode_fraction: 0.65
+  mlp_episode_fraction: 0.55
+  decoder_episode_fraction: 0.55          # earliest episodes: train decoder + pick lag
+  gate_episode_fraction: 0.20             # next episodes: keep/remove participants; the rest go to RL
+  gate_cutoffs:
+    binary: 0.55                          # AUC
+    ternary: 0.38                         # macro-F1
+    continuous: 0.10                      # Spearman
   dense_reward: False
 
 neural:

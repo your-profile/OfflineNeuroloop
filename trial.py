@@ -96,9 +96,6 @@ class LabelOracleBank:
     def reset_stream(self) -> None:
         return None
 
-    def soft_weight_for(self, participant=None) -> float:
-        return 1.0
-
     def temporal_shift_for(self, participant=None) -> float:
         return float(self.temporal_shift)
 
@@ -206,31 +203,6 @@ def _order_episodes(grp: pd.DataFrame, task_df: pd.DataFrame | None, seed: int) 
     return g.sample(frac=1.0, random_state=seed) if len(g) else g
 
 
-def _split_per_subject(
-    episode_ids: pd.DataFrame,
-    fraction: float,
-    seed: int,
-    task_df: pd.DataFrame | None = None,
-):
-    """Within each participant, hold out later episodes for RL (time-ordered)."""
-    decoder_parts, agent_parts = [], []
-    for pid, grp in episode_ids.groupby("pid", sort=True):
-        g = _order_episodes(grp, task_df, seed)
-        if len(g) < 2:
-            if fraction >= 1.0:
-                decoder_parts.append(g)
-            else:
-                agent_parts.append(g)
-            continue
-        n_dec = max(1, int(round(len(g) * fraction)))
-        n_dec = min(n_dec, len(g) - 1)
-        decoder_parts.append(g.iloc[:n_dec])
-        agent_parts.append(g.iloc[n_dec:])
-    decoder_eps = pd.concat(decoder_parts, ignore_index=True) if decoder_parts else episode_ids.iloc[0:0]
-    agent_eps = pd.concat(agent_parts, ignore_index=True) if agent_parts else episode_ids.iloc[0:0]
-    return decoder_eps, agent_eps
-
-
 def _split_triple(
     episode_ids: pd.DataFrame,
     train_frac: float,
@@ -274,19 +246,39 @@ def _split_triple(
     )
 
 
-def soft_gate_table(path: str | Path, task: str | None = None) -> pd.DataFrame:
-    p = Path(path)
-    if not p.is_file():
-        cand = _REPO_ROOT / p
-        if cand.is_file():
-            p = cand
-    df = pd.read_csv(p)
-    if task and "task" in df.columns:
-        df = df[df["task"].astype(str).str.lower() == str(task).lower()].copy()
-    if "pid" not in df.columns:
-        raise ValueError(f"soft_weight CSV missing pid column: {path}")
-    df["pid"] = df["pid"].map(normalize_pid)
-    return df.reset_index(drop=True)
+# Gate metric per granularity: binary AUC, ternary macro-F1, continuous Spearman.
+GATE_METRICS = {"binary": "auc", "ternary": "macro_f1", "continuous": "spearman"}
+DEFAULT_GATE_CUTOFFS = {"binary": 0.55, "ternary": 0.38, "continuous": 0.10}
+
+
+def _gate_granularity(granularity: str) -> str:
+    g = str(granularity or "binary").lower().strip()
+    if g.startswith("b"):
+        return "binary"
+    if g.startswith("c") or g.startswith("reg"):
+        return "continuous"
+    return "ternary"
+
+
+def _gate_settings(cfg: dict, granularity: str) -> tuple[float, float, str, float]:
+    """Return (train_frac, gate_frac, gate_metric, cutoff) for this trial."""
+    exp = cfg.get("experiment", {})
+    train_frac = float(exp.get("decoder_episode_fraction", 0.55))
+    gate_frac = float(exp.get("gate_episode_fraction", 0.20))
+    if train_frac <= 0 or gate_frac <= 0 or train_frac + gate_frac >= 1:
+        raise ValueError(
+            "Triple split needs decoder_episode_fraction > 0, gate_episode_fraction > 0 "
+            f"and a sum below 1 (got {train_frac} + {gate_frac})"
+        )
+    g = _gate_granularity(granularity)
+    cutoffs = {**DEFAULT_GATE_CUTOFFS, **(exp.get("gate_cutoffs") or {})}
+    return train_frac, gate_frac, GATE_METRICS[g], float(cutoffs[g])
+
+
+def _gate_score(report: dict, gate_metric: str) -> float | None:
+    """Score on the gate episodes only. The RL split is never consulted here."""
+    val = report.get("holdout_auc" if gate_metric == "auc" else "holdout_metric")
+    return float(val) if val is not None and val == val else None
 
 
 def _keys(eps: pd.DataFrame) -> set[tuple]:
@@ -334,7 +326,11 @@ def _screen_row(
     decoder_fraction: float,
     n_dec_eps: int,
     n_rl_eps: int,
-    soft_weight=None,
+    gate_fraction: float | None = None,
+    n_gate_eps: int | None = None,
+    gate_metric: str | None = None,
+    gate_score: float | None = None,
+    gate_cutoff: float | None = None,
     report=None,
     pid_shift=None,
     cfg=None,
@@ -347,13 +343,19 @@ def _screen_row(
         reason=reason,
         decoder_fraction=decoder_fraction,
         n_decoder_episodes=n_dec_eps,
+        gate_fraction=gate_fraction,
+        n_gate_episodes=n_gate_eps,
         n_rl_episodes=n_rl_eps,
-        soft_weight=soft_weight,
+        gate_metric=gate_metric,
+        gate_score=gate_score,
+        gate_cutoff=gate_cutoff,
         n_train=report.get("n_train"),
         n_holdout=report.get("n_holdout"),
         holdout_f1=_holdout_f1(report) if report else None,
         holdout_auc=report.get("holdout_auc"),
-        feedback_f1=report.get("feedback_metric"),
+        # Report-only RL-split scores; never used to keep or remove anyone.
+        rl_split_metric=report.get("feedback_metric"),
+        rl_split_auc=report.get("feedback_auc"),
         window_s=report.get("window_s") or (cfg or {}).get("neural", {}).get("window_size_s"),
         temporal_shift=report.get("temporal_shift", pid_shift),
         step_s=(cfg or {}).get("neural", {}).get("step_size_s", 1.0),
@@ -432,7 +434,8 @@ def run(
     )
 
     decoder_mode = _normalize_decoder_mode(cfg["experiment"].get("decoder_mode", "single_subject"))
-    decoder_fraction = float(cfg.get("experiment", {}).get("decoder_episode_fraction", 0.45))
+    granularity = cfg["experiment"]["model_granularity"]
+    decoder_fraction, gate_fraction, gate_metric, gate_cutoff = _gate_settings(cfg, granularity)
 
     raw_auc_flag = cfg.get("neural", {}).get(
         "use_auc_score", cfg.get("experiment", {}).get("use_auc_score", False)
@@ -445,26 +448,23 @@ def run(
     if oracle_labels:
         use_auc_score = False
         cfg.setdefault("neural", {})["use_auc_score"] = False
-        print("Upperbound: window labels are the neural classification; decoder fit/screen skipped")
+        print("Upperbound: window labels are the neural signal; decoders are fit only to apply the gate")
 
     episode_ids = _episode_table(task_df)
-    decoder_eps, agent_eps = _split_per_subject(episode_ids, decoder_fraction, trial_seed, task_df=task_df)
+    decoder_eps, gate_eps, agent_eps = _split_triple(
+        episode_ids, decoder_fraction, gate_fraction, trial_seed, task_df=task_df
+    )
     rl_keys = _keys(agent_eps)
     print(
-        f"Decoder mode={decoder_mode} type={decoder_type} | "
-        f"{len(decoder_eps)} decoder episodes / {len(agent_eps)} RL holdout episodes "
-        f"({decoder_fraction:.0%} decoder)"
+        f"Decoder mode={decoder_mode} type={decoder_type} | triple split "
+        f"{decoder_fraction:.0%}/{gate_fraction:.0%}/{1 - decoder_fraction - gate_fraction:.0%}: "
+        f"{len(decoder_eps)} train / {len(gate_eps)} gate / {len(agent_eps)} RL episodes | "
+        f"keep if gate {gate_metric} >= {gate_cutoff}"
     )
-    if oracle_labels:
-        print(
-            f"Upperbound offline pool: {len(agent_eps)} later RL-holdout episodes "
-            "(same split as decoder trials)"
-        )
 
     mlp_cfg = dict(cfg.get("mlp", {}))
     mlp_cfg.setdefault("window_s", cfg["neural"]["window_size_s"])
     mlp_cfg.setdefault("type", decoder_type)
-    granularity = cfg["experiment"]["model_granularity"]
 
     if cfg["experiment"].get("experiment_list") is None:
         cfg["experiment"]["experiment_list"] = [1, 2, 3]
@@ -474,38 +474,14 @@ def run(
     models, reports = {}, {}
     screen_rows: list[dict] = []
 
-    if oracle_labels:
-        oracle_pids = sorted({normalize_pid(p) for p in episode_ids["pid"]})
-        classifier = LabelOracleBank(
-            oracle_pids, temporal_shift=float(cfg["neural"].get("temporal_shift", 0.0))
-        )
-        for pid in oracle_pids:
-            n_dec_eps = int((decoder_eps["pid"] == pid).sum())
-            n_rl_eps = int((agent_eps["pid"] == pid).sum())
-            screen_rows.append(
-                _screen_row(
-                    pid=pid,
-                    used=n_rl_eps > 0,
-                    reason="upperbound_label_oracle",
-                    decoder_fraction=decoder_fraction,
-                    n_dec_eps=n_dec_eps,
-                    n_rl_eps=n_rl_eps,
-                    cfg=cfg,
-                    mlp_cfg=mlp_cfg,
-                )
-            )
-        models = dict(classifier.models)
-
     from src.models.eval_compatible import train_subject_eval_decoder
 
     n_folds = int(mlp_cfg.get("n_folds", 8))
     lag_candidates = mlp_cfg.get("lag_candidates")
-    decoder_groups = [] if oracle_labels else decoder_eps.groupby("pid", sort=True)
-    for pid, grp in decoder_groups:
-        agent_grp = agent_eps[agent_eps["pid"] == pid]
-        n_dec_eps = int(len(grp))
-        n_rl_eps = int(len(agent_grp))
-        default_shift = float(cfg["neural"].get("temporal_shift", 0.0))
+    default_shift = float(cfg["neural"].get("temporal_shift", 0.0))
+    for pid, grp in decoder_eps.groupby("pid", sort=True):
+        gate_grp = gate_eps[gate_eps["pid"] == pid]
+        rl_grp = agent_eps[agent_eps["pid"] == pid]
 
         clf_i, report_i = train_subject_eval_decoder(
             pid,
@@ -514,7 +490,8 @@ def run(
             labeled_dir,
             task_df,
             decoder_keys=_keys(grp),
-            agent_keys=_keys(agent_grp) if len(agent_grp) else set(),
+            agent_keys=_keys(gate_grp),
+            feedback_keys=_keys(rl_grp),
             granularity=granularity,
             window_s=float(cfg["neural"]["window_size_s"]),
             step_s=float(cfg["neural"].get("step_size_s", 1.0)),
@@ -528,55 +505,42 @@ def run(
             lag_candidates=lag_candidates,
             select_lag=True,
         )
-        pid_shift = float(
-            report_i.get("lag_selected", default_shift) if isinstance(report_i, dict) else default_shift
-        )
-        pid_soft_w = report_i.get("soft_weight") if isinstance(report_i, dict) else None
+        report_i = report_i if isinstance(report_i, dict) else {"error": str(report_i)}
+        pid_shift = float(report_i.get("lag_selected", default_shift))
+        score = None
 
         if clf_i is None:
-            err = report_i.get("error", report_i) if isinstance(report_i, dict) else report_i
-            detail = report_i.get("detail") if isinstance(report_i, dict) else None
-            msg = f"  skip pid={pid}: {err}"
-            if detail:
-                msg += f" | {detail}"
-            print(msg)
-            screen_rows.append(
-                _screen_row(
-                    pid=pid,
-                    used=False,
-                    reason=str(err),
-                    decoder_fraction=decoder_fraction,
-                    n_dec_eps=n_dec_eps,
-                    n_rl_eps=n_rl_eps,
-                    soft_weight=pid_soft_w,
-                    pid_shift=pid_shift,
-                    cfg=cfg,
-                    mlp_cfg=mlp_cfg,
-                )
-            )
-            continue
+            used, reason = False, str(report_i.get("error", "decoder not fit"))
+            if report_i.get("detail"):
+                print(f"  pid={pid} not fit: {report_i['detail']}")
+        else:
+            score = _gate_score(report_i, gate_metric)
+            if score is None:
+                used, reason = False, f"gate {gate_metric} not scorable"
+            elif score < gate_cutoff:
+                used, reason = False, f"gate {gate_metric} {score:.3f} < {gate_cutoff}"
+            else:
+                used, reason = True, f"gate {gate_metric} {score:.3f} >= {gate_cutoff}"
+            if used and rl_grp.empty:
+                used, reason = False, "no RL episodes"
 
-        f1 = _holdout_f1(report_i)
-        auc = report_i.get("holdout_auc") if isinstance(report_i, dict) else None
-        print(
-            f"  fitted pid={pid} eval-{decoder_type} | train={report_i.get('n_train')} "
-            f"holdout={report_i.get('n_holdout')} shift={pid_shift}s "
-            f"| holdout F1={f1} AUC={auc} nested_cv={report_i.get('cv_metric')} "
-            f"lag_cv={report_i.get('lag_selection_cv')} soft_w={pid_soft_w}"
-        )
-
-        models[pid] = clf_i
-        reports[pid] = report_i
+        if used:
+            models[pid] = clf_i
+            reports[pid] = report_i
         screen_rows.append(
             _screen_row(
                 pid=pid,
-                used=True,
-                reason="kept",
+                used=used,
+                reason=reason,
                 decoder_fraction=decoder_fraction,
-                n_dec_eps=n_dec_eps,
-                n_rl_eps=n_rl_eps,
-                soft_weight=pid_soft_w,
-                report=report_i if isinstance(report_i, dict) else None,
+                gate_fraction=gate_fraction,
+                n_dec_eps=int(len(grp)),
+                n_gate_eps=int(len(gate_grp)),
+                n_rl_eps=int(len(rl_grp)),
+                gate_metric=gate_metric,
+                gate_score=score,
+                gate_cutoff=gate_cutoff,
+                report=report_i,
                 pid_shift=pid_shift,
                 cfg=cfg,
                 mlp_cfg=mlp_cfg,
@@ -587,37 +551,29 @@ def run(
     kept = [r for r in screen_rows if r.get("used")]
     skipped = [r for r in screen_rows if not r.get("used")]
     print(
-        f"Decoder fit: kept {len(kept)} / {len(screen_rows)} fittable participants "
-        f"(data-quality only, decoder_fraction={decoder_fraction}) → {screen_path}"
+        f"Decoder gate ({gate_metric} >= {gate_cutoff}): kept {len(kept)} / {len(screen_rows)} "
+        f"participants → {screen_path}"
     )
     for r in kept:
-        print(
-            f"  keep {r['pid']} F1={r.get('holdout_f1')} AUC={r.get('holdout_auc')} "
-            f"soft_w={r.get('soft_weight')}"
-        )
+        print(f"  keep {r['pid']} {r['reason']}")
     for r in skipped:
-        print(f"  drop {r['pid']} {r.get('reason')}")
+        print(f"  drop {r['pid']} {r['reason']}")
 
     if not models:
         outcomes = (
-            "\n".join(
-                f"  pid={r.get('pid')} used={r.get('used')} reason={r.get('reason')} "
-                f"F1={r.get('holdout_f1')} AUC={r.get('holdout_auc')}"
-                for r in screen_rows
-            )
+            "\n".join(f"  pid={r['pid']} {r['reason']}" for r in screen_rows)
             or "  (no decoder episodes — TaskData empty for this participant_list × condition)"
         )
         raise RuntimeError(
-            "No per-subject decoders could be fit "
-            f"(task={cfg['experiment'].get('task')} conditions={condition_list} "
-            f"decoder_fraction={decoder_fraction}).\n"
+            f"No participant passed the decoder gate ({gate_metric} >= {gate_cutoff}; "
+            f"task={cfg['experiment'].get('task')} conditions={condition_list} "
+            f"granularity={granularity}).\n"
             f"Per-subject outcomes:\n{outcomes}\n"
             f"processed={filtered_dir} exists={Path(filtered_dir).is_dir()}; "
             f"labeled={labeled_dir} exists={Path(labeled_dir).is_dir()}."
         )
 
     delay_by_pid = {}
-    default_shift = float(cfg["neural"].get("temporal_shift", 0.0))
     for pid in episode_ids["pid"].map(normalize_pid).unique():
         delay_by_pid[normalize_pid(pid)] = default_shift
     if not oracle_labels:
@@ -635,24 +591,18 @@ def run(
     )
 
     if oracle_labels:
+        # Same gated participants and RL episodes as the decoder trials.
+        classifier = LabelOracleBank(sorted(models), temporal_shift=default_shift)
         decoder_fit_reports = {}
         print(f"Decoder bank: {classifier}")
     else:
-        bank_weights = {
-            normalize_pid(pid): float(reports[pid].get("soft_weight", 1.0))
-            for pid in models
-            if isinstance(reports.get(pid), dict) and reports[pid].get("soft_weight") is not None
-        }
         classifier = SubjectDecoderBank(
             models,
             mode="single_subject",
             granularity=granularity,
             reports=reports,
-            soft_weights=bank_weights or None,
         )
         print(f"Decoder bank: {classifier}")
-        if bank_weights:
-            print(f"Soft weights in bank: { {k: round(v, 3) for k, v in sorted(bank_weights.items())} }")
         for pid, rep in reports.items():
             print(f"--- pid {pid} ---\n{rep}")
         decoder_fit_reports = {str(k): v for k, v in reports.items()}
@@ -681,6 +631,7 @@ def run(
                 "integration_type",
                 "mlp_episode_fraction",
                 "decoder_episode_fraction",
+                "gate_episode_fraction",
                 "dense_reward",
                 "finetune_threshold",
                 "random_state",
@@ -695,7 +646,9 @@ def run(
     }
     model_hyperparameters["experiment"]["decoder_mode"] = decoder_mode
     model_hyperparameters["experiment"]["decoder_episode_fraction"] = decoder_fraction
-    model_hyperparameters["experiment"]["screen_metric"] = "data_quality"
+    model_hyperparameters["experiment"]["gate_episode_fraction"] = gate_fraction
+    model_hyperparameters["experiment"]["screen_metric"] = gate_metric
+    model_hyperparameters["experiment"]["screen_cutoff"] = gate_cutoff
     model_hyperparameters["experiment"]["dense_reward"] = dense_reward
     model_hyperparameters["neural"]["use_auc_score"] = use_auc_score
 

@@ -162,19 +162,6 @@ def _elapsed_in_keys(elapsed, t0, spans, keys: set[tuple]) -> np.ndarray:
     return mask
 
 
-def soft_weight_from_cv(metric: float | None, granularity: str) -> float:
-    """Map a decoder-train CV score onto a [0, 1] RL neural weight."""
-    if metric is None or not np.isfinite(metric):
-        return 1.0
-    g = normalize_granularity(granularity)
-    if g == "continuous":
-        return float(np.clip(metric, 0.0, 1.0))
-    if g == "discrete":
-        chance = 1.0 / 3.0
-        return float(np.clip((float(metric) - chance) / (1.0 - chance), 0.0, 1.0))
-    return float(np.clip((float(metric) - 0.5) / 0.5, 0.0, 1.0))
-
-
 DEFAULT_LAG_CANDIDATES = (0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
 
 
@@ -380,8 +367,6 @@ def prepare_subject_eval_arrays(
         "y": y,
         "T": T,
         "T_abs": T_abs,
-        "ep_i": ep_i,
-        "span_keys": span_keys,
         "tr": tr,
         "is_sel": is_sel,
         "is_fb": is_fb,
@@ -496,203 +481,6 @@ def _prepare_lag_arrays(
     return prepared, errors, last_err
 
 
-def _window_episode_keys(arrays: dict[str, Any]) -> np.ndarray:
-    span_keys = list(arrays.get("span_keys") or [])
-    ep_i = np.asarray(arrays.get("ep_i", np.full(len(arrays["y"]), -1)), dtype=int)
-    keys = np.empty(len(ep_i), dtype=object)
-    for i, si in enumerate(ep_i):
-        if si < 0 or si >= len(span_keys):
-            keys[i] = None
-        else:
-            keys[i] = _as_episode_key(span_keys[si])
-    return keys
-
-
-def _decoder_episode_order(arrays: dict[str, Any], decoder_keys: set[tuple]) -> list[tuple]:
-    """Decoder-train episode keys in absolute start-time order."""
-    keys_n = {_as_episode_key(k) for k in decoder_keys}
-    ep_keys = _window_episode_keys(arrays)
-    T = _cv_time(arrays)
-    starts: dict[tuple, float] = {}
-    for key, t in zip(ep_keys, T):
-        if key is None or key not in keys_n:
-            continue
-        prev = starts.get(key)
-        if prev is None or float(t) < prev:
-            starts[key] = float(t)
-    return [k for k, _ in sorted(starts.items(), key=lambda kv: kv[1])]
-
-
-def _episode_window_counts(arrays: dict[str, Any], keys: list[tuple]) -> list[int]:
-    ep_keys = _window_episode_keys(arrays)
-    is_dec = np.asarray(arrays["is_dec"], dtype=bool)
-    counts = []
-    for key in keys:
-        n = 0
-        for i, ep in enumerate(ep_keys):
-            if is_dec[i] and ep == key:
-                n += 1
-        counts.append(n)
-    return counts
-
-
-def _episode_folds(
-    keys: list[tuple],
-    n_folds: int,
-    *,
-    window_counts: list[int] | None = None,
-    min_windows: int = 12,
-) -> list[list[tuple]]:
-    """Contiguous episode folds with roughly equal decoder-train window counts."""
-    n = len(keys)
-    if n == 0:
-        return []
-    counts = list(window_counts) if window_counts is not None else [1] * n
-    if len(counts) != n:
-        counts = [1] * n
-    counts = [max(int(c), 0) for c in counts]
-    total = int(sum(counts))
-    if n == 1:
-        return [list(keys)]
-    min_windows = max(1, int(min_windows))
-    n_eff = max(2, min(int(n_folds), n, max(2, total // max(min_windows, 1) if total else 2)))
-    if total and total < 50:
-        n_eff = 2
-    elif total and total < 200:
-        n_eff = min(n_eff, 4)
-    target = (total / n_eff) if total else 1.0
-    folds: list[list[tuple]] = []
-    start = 0
-    cum = 0
-    fold_idx = 1
-    for i, c in enumerate(counts):
-        cum += c
-        remaining_eps = n - i - 1
-        remaining_folds = n_eff - fold_idx
-        if (
-            fold_idx < n_eff
-            and cum >= fold_idx * target
-            and remaining_eps >= remaining_folds
-            and (i + 1) > start
-        ):
-            folds.append(list(keys[start : i + 1]))
-            start = i + 1
-            fold_idx += 1
-    if start < n:
-        folds.append(list(keys[start:]))
-    lookup = {k: c for k, c in zip(keys, counts)}
-    merged: list[list[tuple]] = []
-    for fold in folds:
-        nwin = sum(lookup.get(k, 0) for k in fold)
-        if merged and nwin < int(min_windows):
-            merged[-1].extend(fold)
-        else:
-            merged.append(list(fold))
-    if len(merged) >= 2 and sum(lookup.get(k, 0) for k in merged[-1]) < int(min_windows):
-        merged[-2].extend(merged[-1])
-        merged.pop()
-    if len(merged) < 2 and n >= 2:
-        mid = max(1, n // 2)
-        merged = [list(keys[:mid]), list(keys[mid:])]
-    return [f for f in merged if f]
-
-
-def _mask_for_keys(arrays: dict[str, Any], keys: set[tuple], base: np.ndarray) -> np.ndarray:
-    ep_keys = _window_episode_keys(arrays)
-    wanted = {_as_episode_key(k) for k in keys}
-    out = np.zeros(len(base), dtype=bool)
-    for i, key in enumerate(ep_keys):
-        if base[i] and key in wanted:
-            out[i] = True
-    return out
-
-
-def _inner_holdout_metric(
-    arrays: dict[str, Any],
-    mask: np.ndarray,
-    *,
-    window_s: float,
-    embargo_s: float,
-) -> float | None:
-    """Single purged split used when inner CV cannot run on a small window pool."""
-    mask = np.asarray(mask, dtype=bool)
-    if int(mask.sum()) < 12:
-        return None
-    T = _cv_time(arrays)
-    idx = np.flatnonzero(mask)
-    idx = idx[np.argsort(T[idx], kind="mergesort")]
-    n_te = max(4, int(round(0.3 * len(idx))))
-    Tm = T[idx]
-    gap = float(window_s) + float(embargo_s)
-    g = arrays["granularity"]
-    y = arrays["y"][idx]
-    F = arrays["F"][idx]
-    for tail in (True, False):
-        te_local = np.zeros(len(idx), dtype=bool)
-        if tail:
-            te_local[-n_te:] = True
-        else:
-            te_local[:n_te] = True
-        tr_local = (~te_local) & _embargo_train_mask(Tm, te_local, gap)
-        if int(tr_local.sum()) < 8 or int(te_local.sum()) < 4:
-            continue
-        if g != "continuous" and (len(np.unique(y[tr_local])) < 2 or len(np.unique(y[te_local])) < 2):
-            continue
-        if g == "continuous" and (np.std(y[tr_local]) == 0 or np.std(y[te_local]) == 0):
-            continue
-        try:
-            primary, extra = fit_score(F[tr_local], y[tr_local], F[te_local], y[te_local], granularity=g)
-        except Exception:
-            continue
-        metric = extra if g == "discrete" else primary
-        if metric is None or not np.isfinite(metric):
-            continue
-        return float(metric)
-    return None
-
-
-def _inner_lag_metric(
-    arrays: dict[str, Any],
-    mask: np.ndarray,
-    *,
-    n_folds: int,
-    window_s: float,
-    embargo_s: float,
-) -> float | None:
-    metric = _score_mask_cv(
-        arrays, mask, n_folds=n_folds, window_s=window_s, embargo_s=embargo_s
-    )
-    if metric is not None:
-        return metric
-    return _inner_holdout_metric(
-        arrays, mask, window_s=window_s, embargo_s=embargo_s
-    )
-
-
-def _outer_metric(arrays: dict[str, Any], tr: np.ndarray, te: np.ndarray) -> float | None:
-    g = arrays["granularity"]
-    if int(te.sum()) < 6 or int(tr.sum()) < 10:
-        return None
-    if g != "continuous" and (len(np.unique(arrays["y"][tr])) < 2 or len(np.unique(arrays["y"][te])) < 2):
-        return None
-    if g == "continuous" and (np.std(arrays["y"][tr]) == 0 or np.std(arrays["y"][te]) == 0):
-        return None
-    try:
-        primary, extra = fit_score(
-            arrays["F"][tr], arrays["y"][tr], arrays["F"][te], arrays["y"][te], granularity=g
-        )
-    except Exception:
-        return None
-    # Match purged_oof: binary AUC, discrete macro-F1, continuous Spearman.
-    if g == "discrete":
-        metric = extra
-    else:
-        metric = primary
-    if metric is None or not np.isfinite(metric):
-        return None
-    return float(metric)
-
-
 def choose_lag_by_train_cv(
     pid,
     conditions: list[str],
@@ -776,130 +564,6 @@ def choose_lag_by_train_cv(
     return best_lag, best_metric, {"lag_cv": details}
 
 
-def nested_lag_cv_metric(
-    pid,
-    conditions: list[str],
-    processed_dir: str,
-    labeled_dir: str,
-    task_df: pd.DataFrame,
-    decoder_keys: set[tuple],
-    agent_keys: set[tuple],
-    *,
-    granularity: str = "binary",
-    window_s: float = 8.0,
-    step_s: float = 1.0,
-    embargo_s: float = 4.0,
-    rate_hz: float = 5.2,
-    default_shift: float = 0.0,
-    channels: list[str] | None = None,
-    pairs: list[tuple[str, str]] | None = None,
-    n_folds: int = 8,
-    lag_candidates: list[float] | tuple[float, ...] | None = None,
-) -> tuple[float | None, dict]:
-    """Nested purged CV of the lag-selection procedure on decoder-train episodes.
-
-    Outer folds hold out contiguous decoder-train episodes. Inner CV on the
-    remaining decoder-train windows chooses the lag. The outer-fold score uses
-    that inner-selected lag and never looks at RL-holdout episodes.
-    """
-    lags = _candidate_lags(default_shift, lag_candidates)
-    prepared, errors, last_err = _prepare_lag_arrays(
-        pid,
-        conditions,
-        processed_dir,
-        labeled_dir,
-        task_df,
-        decoder_keys,
-        agent_keys,
-        lags,
-        granularity=granularity,
-        window_s=window_s,
-        step_s=step_s,
-        embargo_s=embargo_s,
-        rate_hz=rate_hz,
-        channels=channels,
-        pairs=pairs,
-    )
-    if not prepared:
-        return None, last_err if isinstance(last_err, dict) else {"error": "nested CV: no lag windows"}
-
-    ref = prepared.get(float(default_shift)) or next(iter(prepared.values()))
-    ordered = _decoder_episode_order(ref, decoder_keys)
-    window_counts = _episode_window_counts(ref, ordered)
-    folds = _episode_folds(
-        ordered,
-        n_folds,
-        window_counts=window_counts,
-        min_windows=8,
-    )
-    if len(folds) < 2:
-        return None, {"error": "nested CV needs at least 2 decoder-train episode folds", "n_episodes": len(ordered)}
-
-    gap = float(window_s) + float(embargo_s)
-    fold_rows = []
-    fold_metrics = []
-    decoder_key_set = {_as_episode_key(k) for k in decoder_keys}
-
-    for fold_i, test_keys in enumerate(folds):
-        test_set = {_as_episode_key(k) for k in test_keys}
-        inner_keys = decoder_key_set - test_set
-        best_lag = None
-        best_inner = None
-        inner_details = []
-        for lag in lags:
-            arrays = prepared.get(float(lag))
-            if arrays is None:
-                inner_details.append({"lag": float(lag), "metric": None})
-                continue
-            is_dec = np.asarray(arrays["is_dec"], dtype=bool)
-            te = _mask_for_keys(arrays, test_set, is_dec)
-            inner_base = _mask_for_keys(arrays, inner_keys, is_dec)
-            T = _cv_time(arrays)
-            inner_mask = inner_base & _embargo_train_mask(T, te, gap) if te.any() else inner_base
-            metric = _inner_lag_metric(
-                arrays, inner_mask, n_folds=n_folds, window_s=window_s, embargo_s=embargo_s
-            )
-            inner_details.append({"lag": float(lag), "metric": metric})
-            if metric is None:
-                continue
-            if best_inner is None or metric > best_inner:
-                best_inner = metric
-                best_lag = float(lag)
-        if best_lag is None:
-            fold_rows.append({"fold": fold_i, "lag": None, "metric": None, "inner": inner_details})
-            continue
-        arrays = prepared[best_lag]
-        is_dec = np.asarray(arrays["is_dec"], dtype=bool)
-        te = _mask_for_keys(arrays, test_set, is_dec)
-        tr = _mask_for_keys(arrays, inner_keys, is_dec)
-        T = _cv_time(arrays)
-        if te.any():
-            tr = tr & _embargo_train_mask(T, te, gap)
-        metric = _outer_metric(arrays, tr, te)
-        fold_rows.append(
-            {
-                "fold": fold_i,
-                "lag": best_lag,
-                "inner_metric": best_inner,
-                "metric": metric,
-                "n_train": int(tr.sum()),
-                "n_test": int(te.sum()),
-                "inner": inner_details,
-            }
-        )
-        if metric is not None:
-            fold_metrics.append(metric)
-
-    if not fold_metrics:
-        return None, {"error": "nested CV produced no scored outer folds", "nested_cv": fold_rows}
-    return float(np.mean(fold_metrics)), {
-        "nested_cv": fold_rows,
-        "n_outer_folds": len(folds),
-        "n_outer_scored": len(fold_metrics),
-        "nested_metric": float(np.mean(fold_metrics)),
-    }
-
-
 def train_subject_eval_decoder(
     pid,
     conditions: list[str],
@@ -938,7 +602,6 @@ def train_subject_eval_decoder(
     cv_metric = None
     lag_selection_cv = None
     lag_report: dict = {}
-    nested_report: dict = {}
     if select_lag:
         temporal_shift, lag_selection_cv, lag_report = choose_lag_by_train_cv(
             pid,
@@ -947,7 +610,7 @@ def train_subject_eval_decoder(
             labeled_dir,
             task_df,
             decoder_keys,
-            agent_keys,
+            set(agent_keys) | set(feedback_keys or set()),
             granularity=granularity,
             window_s=window_s,
             step_s=step_s,
@@ -961,25 +624,7 @@ def train_subject_eval_decoder(
         )
         if temporal_shift is None:
             return None, lag_report
-        cv_metric, nested_report = nested_lag_cv_metric(
-            pid,
-            conditions,
-            processed_dir,
-            labeled_dir,
-            task_df,
-            decoder_keys,
-            agent_keys,
-            granularity=granularity,
-            window_s=window_s,
-            step_s=step_s,
-            embargo_s=embargo_s,
-            rate_hz=rate_hz,
-            default_shift=temporal_shift,
-            channels=channels,
-            pairs=pairs,
-            n_folds=n_folds,
-            lag_candidates=lag_candidates,
-        )
+        cv_metric = lag_selection_cv
 
     arrays, err = prepare_subject_eval_arrays(
         pid,
@@ -1001,7 +646,6 @@ def train_subject_eval_decoder(
     )
     if arrays is None:
         return None, err
-    cv_source = "nested" if select_lag else "fixed_lag"
     if cv_metric is None:
         cv_metric = train_cv_metric(
             arrays,
@@ -1009,8 +653,6 @@ def train_subject_eval_decoder(
             window_s=window_s,
             embargo_s=embargo_s,
         )
-        if select_lag:
-            cv_source = "selected_lag_fallback"
 
     F, y, tr, is_sel, is_fb = (
         arrays["F"],
@@ -1041,20 +683,12 @@ def train_subject_eval_decoder(
         "n_selection": sel.get("n"),
         "cv_metric": cv_metric,
         "lag_selection_cv": lag_selection_cv,
-        "soft_weight": soft_weight_from_cv(cv_metric, g),
         "lag_selected": float(temporal_shift),
-        "cv_source": cv_source,
     }
     if lag_report:
         report["lag_cv"] = lag_report.get("lag_cv")
         if lag_report.get("fallback_lag") is not None:
             report["fallback_lag"] = lag_report.get("fallback_lag")
-    if nested_report:
-        report["nested_cv"] = nested_report.get("nested_cv")
-        report["n_outer_folds"] = nested_report.get("n_outer_folds")
-        report["n_outer_scored"] = nested_report.get("n_outer_scored")
-        if nested_report.get("error"):
-            report["nested_cv_error"] = nested_report.get("error")
     if g == "continuous":
         report["holdout_f1"] = None
         report["holdout_auc"] = None
